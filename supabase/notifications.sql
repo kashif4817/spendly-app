@@ -19,6 +19,32 @@
 -- Approval requests for locked entries ring too, but they live with the lock
 -- in entry-safety.sql, and they ignore mute and the switches below.
 --
+-- WHAT THEY LOOK LIKE. One shape for all of them, so a glance at the shade
+-- says what happened: an emoji for the kind of thing, a title that says who
+-- did what, and a body with the details that ends with the book's name (the
+-- same shape balance-reminder.sql already used). Read by the other member, so
+-- "you" is always them:
+--
+--   🧾 Kashif added “Dinner”           Kashif paid PKR 1,250 · 3 Dec · Flat
+--   ✏️ Kashif edited “Dinner”          PKR 1,000 → PKR 1,250 · Flat
+--   🗑️ Kashif deleted “Dinner”         You paid PKR 1,250 · 3 Dec · Flat
+--   ↩️ Kashif restored “Dinner”        Kashif paid PKR 1,250 · 3 Dec · Flat
+--   👋 Kashif joined Flat               You can now add entries and chat together.
+--   Kashif reacted 👍 to your message  “did you pay?” · Flat
+--   Kashif · Flat                       did you pay for dinner?
+--
+-- Chat keeps the plain look of a chat: the sender and book as the title, the
+-- message as the body.
+--
+-- ONE NOTIFICATION PER THING. Every push about the same entry carries the same
+-- Android `tag`, and Android swaps the one already in the shade for the new
+-- one instead of stacking them: "added" then two "edited"s leaves one
+-- notification, showing the latest. The same goes for a reaction that is
+-- changed, a repeated balance reminder, and a rejoin. Chat messages carry no
+-- tag, so each one stays. This applies to pushes Android shows by itself, which
+-- is every push that arrives while the app is closed or in the background;
+-- with the app open the foreground handler in lib/notifications.ts decides.
+--
 -- WHO MAY SILENCE WHAT. Each install's push_tokens row carries two lists the
 -- app keeps up to date: `muted_books` (books muted on that phone) and
 -- `off_events` (switches turned off on the Notifications screen). They have to
@@ -84,6 +110,66 @@ as $$
 $$;
 
 /**
+ * '3 Aug', or '3 Aug 2025' when it isn't this year.
+ *
+ * Lives here rather than in entry-safety.sql, which runs after this file and
+ * uses it too: a trigger below calling a function that doesn't exist yet would
+ * fail, and the failure is swallowed, so the push would just never go out.
+ */
+create or replace function public.notify_day(p_day text)
+returns text
+language plpgsql
+stable
+as $$
+begin
+  if p_day is null then
+    return '';
+  end if;
+  if left(p_day, 4) = to_char(current_date, 'YYYY') then
+    return to_char(p_day::date, 'FMDD Mon');
+  end if;
+  return to_char(p_day::date, 'FMDD Mon YYYY');
+exception when others then
+  return p_day;
+end;
+$$;
+
+/**
+ * An entry as a title names it: its note in quotes, cut short enough that the
+ * title still fits on one line, or 'an entry' when it has no note.
+ */
+create or replace function public.notify_entry_label(p_note text)
+returns text
+language sql
+immutable
+as $$
+  select case
+    when nullif(btrim(coalesce(p_note, '')), '') is null then 'an entry'
+    when length(btrim(p_note)) > 28 then '“' || rtrim(left(btrim(p_note), 27)) || '…”'
+    else '“' || btrim(p_note) || '”'
+  end
+$$;
+
+/**
+ * The Android tag that makes a newer push replace an older one about the same
+ * thing (see ONE NOTIFICATION PER THING at the top), or null to stack as usual.
+ */
+create or replace function public.notify_tag(p_book_id text, p_event text, p_data jsonb)
+returns text
+language sql
+immutable
+as $$
+  select case
+    when p_event in ('entry_added', 'entry_edited', 'entry_deleted')
+         and p_data ? 'entryId'    then 'entry:'    || (p_data ->> 'entryId')
+    when p_event = 'reaction'
+         and p_data ? 'reactionTo' then 'reaction:' || (p_data ->> 'reactionTo')
+    when p_event = 'reminder'      then 'reminder:' || p_book_id
+    when p_event = 'joined'        then 'joined:'   || p_book_id
+  end
+$$;
+
+/**
  * Send one notification to the members of a book.
  *
  *   p_actor  — whoever caused it. Never notified, on any of their devices.
@@ -112,7 +198,11 @@ set search_path = public, extensions
 as $$
 declare
   v_tokens text[];
+  v_tag    text;
 begin
+  -- Set here, not in `declare`, where an error would escape the handler below.
+  v_tag := public.notify_tag(p_book_id, p_event, p_data);
+
   select array_agg(t.id) into v_tokens
   from public.push_tokens t
   join public.shared_book_members m on m.user_id = t.user_id
@@ -146,6 +236,9 @@ begin
       'data', coalesce(p_data, '{}'::jsonb)
               || jsonb_build_object('bookId', p_book_id, 'event', p_event)
     )
+    -- Only when there is one, rather than sending "tag": null for Expo to
+    -- validate.
+    || case when v_tag is null then '{}'::jsonb else jsonb_build_object('tag', v_tag) end
   );
 exception when others then
   null; -- pg_net missing or Expo unreachable; the write it is about still stands
@@ -164,6 +257,7 @@ declare
   v_sender text;
   v_book   text;
   v_body   text;
+  v_entry  public.shared_entries;
 begin
   if new.deleted or new.deleted_at is not null then
     return new;
@@ -176,11 +270,19 @@ begin
   -- leaves no copy behind, and a notification quoting it would sit in the
   -- shade long after the message itself had gone from both devices.
   if new.vanish_at is not null then
-    v_body := 'Sent a message';
+    v_body := 'Sent a vanishing message';
+  elsif nullif(btrim(new.body), '') is not null then
+    v_body := btrim(new.body);
+  elsif new.entry_id is not null then
+    -- An entry shared without a word: say which one, not just "an entry".
+    select * into v_entry from public.shared_entries e where e.id = new.entry_id;
+    v_body := case
+      when found then 'Shared ' || public.notify_entry_label(v_entry.note)
+                      || ' · ' || public.notify_money(v_entry.amount)
+      else 'Shared an entry'
+    end;
   else
-    v_body := coalesce(nullif(btrim(new.body), ''),
-                       case when new.entry_id is not null then 'Shared an entry'
-                            else 'Sent a message' end);
+    v_body := 'Sent a message';
   end if;
 
   if coalesce(new.kind, '') = 'reminder' then
@@ -219,12 +321,13 @@ security definer
 set search_path = public, extensions
 as $$
 declare
-  v_event  text;
-  v_verb   text;
-  v_actor  text;
-  v_book   text;
-  v_amount text;
-  v_paid   text;
+  v_event   text;
+  v_verb    text;
+  v_icon    text;
+  v_actor   text;
+  v_book    text;
+  v_detail  text;
+  v_changes text[] := '{}';
 begin
   -- A change the other member just approved (entry-safety.sql sets this for
   -- the length of the approval). They've seen it; the requester hears about
@@ -235,18 +338,18 @@ begin
 
   if tg_op = 'INSERT' then
     if new.deleted then return new; end if;
-    v_event := 'entry_added';   v_verb := 'added';
+    v_event := 'entry_added';   v_verb := 'added';    v_icon := '🧾';
   elsif not old.deleted and new.deleted then
-    v_event := 'entry_deleted'; v_verb := 'deleted';
+    v_event := 'entry_deleted'; v_verb := 'deleted';  v_icon := '🗑️';
   elsif old.deleted and not new.deleted then
-    v_event := 'entry_added';   v_verb := 'restored';
+    v_event := 'entry_added';   v_verb := 'restored'; v_icon := '↩️';
   elsif new.deleted then
     return new;
   elsif old.amount   is distinct from new.amount
      or old.note     is distinct from new.note
      or old.day      is distinct from new.day
      or old.payer_id is distinct from new.payer_id then
-    v_event := 'entry_edited';  v_verb := 'edited';
+    v_event := 'entry_edited';  v_verb := 'edited';   v_icon := '✏️';
   else
     return new;
   end if;
@@ -255,19 +358,45 @@ begin
   v_actor := public.notify_name(new.author_id);
   v_book  := public.notify_book_name(new.book_id);
 
-  -- Read by the other member only, so "you" can only ever mean them.
-  v_paid := case when new.payer_id = new.author_id then 'paid by ' || v_actor
-                 else 'paid by you' end;
-
-  v_amount := public.notify_money(new.amount);
-  if v_event = 'entry_edited' and old.amount is distinct from new.amount then
-    v_amount := public.notify_money(old.amount) || ' → ' || v_amount;
+  -- Read by the other member only, so whoever isn't the author is "you".
+  if v_event = 'entry_edited' then
+    -- What changed, and only that: an edit that moved the date shouldn't
+    -- read like one that changed the money.
+    if old.amount is distinct from new.amount then
+      v_changes := v_changes || (public.notify_money(old.amount) || ' → ' || public.notify_money(new.amount));
+    end if;
+    if old.payer_id is distinct from new.payer_id then
+      v_changes := v_changes || ('paid by '
+        || case when old.payer_id = new.author_id then v_actor else 'you' end
+        || ' → '
+        || case when new.payer_id = new.author_id then v_actor else 'you' end);
+    end if;
+    if old.day is distinct from new.day then
+      v_changes := v_changes || ('date ' || public.notify_day(old.day) || ' → ' || public.notify_day(new.day));
+    end if;
+    if old.note is distinct from new.note then
+      v_changes := v_changes || case
+        when nullif(btrim(new.note), '') is null then 'note removed'
+        when nullif(btrim(old.note), '') is null then 'note added'
+        else 'was ' || public.notify_entry_label(old.note)
+      end;
+    end if;
+    v_detail := array_to_string(v_changes, ', ');
+    v_detail := upper(left(v_detail, 1)) || substr(v_detail, 2);
+  else
+    v_detail := concat_ws(' · ',
+      case when new.payer_id = new.author_id then v_actor else 'You' end
+        || ' paid ' || public.notify_money(new.amount),
+      nullif(public.notify_day(new.day), ''));
   end if;
 
   perform public.push_book_event(
     new.book_id, new.author_id, null, v_event, 'book-activity',
-    v_actor || ' ' || v_verb || ' an entry' || coalesce(' · ' || v_book, ''),
-    coalesce(nullif(btrim(new.note), '') || ' · ', '') || v_amount || ', ' || v_paid,
+    -- Named by its note; by the one it had, if this edit took the note away.
+    v_icon || ' ' || v_actor || ' ' || v_verb || ' ' || public.notify_entry_label(
+      case when v_event = 'entry_edited' and nullif(btrim(new.note), '') is null
+           then old.note else new.note end),
+    concat_ws(' · ', nullif(v_detail, ''), v_book),
     jsonb_build_object('type', 'book', 'entryId', new.id));
 
   return new;
@@ -306,15 +435,17 @@ begin
     return new;
   end if;
 
+  -- The message is quoted, unless quoting it would break a vanishing chat's
+  -- promise (see notify_shared_message) or there's no text to quote.
   v_about := case
-    when v_msg.vanish_at is not null or btrim(v_msg.body) = '' then 'your message'
+    when v_msg.vanish_at is not null or btrim(coalesce(v_msg.body, '')) = '' then null
     else '“' || left(btrim(v_msg.body), 80) || '”'
   end;
 
   perform public.push_book_event(
     new.book_id, new.user_id, v_msg.sender_id, 'reaction', 'chat',
-    public.notify_name(new.user_id) || ' reacted ' || new.emoji,
-    'to ' || v_about,
+    public.notify_name(new.user_id) || ' reacted ' || new.emoji || ' to your message',
+    concat_ws(' · ', v_about, public.notify_book_name(new.book_id)),
     jsonb_build_object('type', 'chat', 'reactionTo', new.message_id));
 
   return new;
@@ -344,9 +475,9 @@ begin
 
   perform public.push_book_event(
     new.book_id, new.user_id, null, 'joined', 'book-activity',
-    public.notify_name(new.user_id) || ' joined '
+    '👋 ' || public.notify_name(new.user_id) || ' joined '
       || coalesce(public.notify_book_name(new.book_id), 'your shared book'),
-    'You can both add entries and chat in it now.',
+    'You can now add entries and chat together.',
     jsonb_build_object('type', 'book'));
 
   return new;
@@ -380,6 +511,9 @@ create trigger notify_member after insert or update on public.shared_book_member
 revoke all on function public.notify_money(double precision) from public, anon, authenticated;
 revoke all on function public.notify_name(uuid) from public, anon, authenticated;
 revoke all on function public.notify_book_name(text) from public, anon, authenticated;
+revoke all on function public.notify_day(text) from public, anon, authenticated;
+revoke all on function public.notify_entry_label(text) from public, anon, authenticated;
+revoke all on function public.notify_tag(text, text, jsonb) from public, anon, authenticated;
 revoke all on function public.push_book_event(text, uuid, uuid, text, text, text, text, jsonb)
   from public, anon, authenticated;
 revoke all on function public.notify_shared_message() from public, anon, authenticated;

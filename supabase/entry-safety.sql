@@ -590,24 +590,8 @@ exception when others then
 end;
 $$;
 
-/** '3 Aug', or '3 Aug 2025' when it isn't this year. */
-create or replace function public.notify_day(p_day text)
-returns text
-language plpgsql
-stable
-as $$
-begin
-  if p_day is null then
-    return '';
-  end if;
-  if left(p_day, 4) = to_char(current_date, 'YYYY') then
-    return to_char(p_day::date, 'FMDD Mon');
-  end if;
-  return to_char(p_day::date, 'FMDD Mon YYYY');
-exception when others then
-  return p_day;
-end;
-$$;
+-- notify_day ('3 Aug') lives in notifications.sql now, which runs before this
+-- file: the entry notifications there use it too.
 
 /**
  * What a request is about, for the person reading it:
@@ -661,8 +645,14 @@ security definer
 set search_path = public, extensions
 as $$
 declare
-  v_who text;
+  v_who  text;
+  v_book text;
 begin
+  -- Same look as every other shared-book push (see notifications.sql): an
+  -- emoji, who did what, and the details ending with the book's name.
+  -- Looked up here, not in `declare`: an error there would escape the handler
+  -- below and fail the request itself.
+  v_book := public.notify_book_name(new.book_id);
   if tg_op = 'INSERT' then
     if new.status <> 'pending' then
       return new;
@@ -672,11 +662,13 @@ begin
     perform public.push_book_event_always(
       new.book_id, new.requester_id, null, 'approval',
       '🔒 ' || v_who || ' asked for your approval',
-      case when new.kind = 'delete' then 'Delete: ' else 'Change: ' end
-        || public.describe_entry_request(new,
-             (select m.user_id from public.shared_book_members m
-               where m.book_id = new.book_id and m.user_id <> new.requester_id and not m.deleted
-               limit 1)),
+      concat_ws(' · ',
+        case when new.kind = 'delete' then 'Delete: ' else 'Change: ' end
+          || public.describe_entry_request(new,
+               (select m.user_id from public.shared_book_members m
+                 where m.book_id = new.book_id and m.user_id <> new.requester_id and not m.deleted
+                 limit 1)),
+        v_book),
       jsonb_build_object('type', 'approval', 'requestId', new.id, 'entryId', new.entry_id));
 
   elsif old.status = 'pending' and new.status in ('approved', 'rejected') then
@@ -685,10 +677,12 @@ begin
       new.book_id, new.decided_by, new.requester_id, 'approval_result',
       case when new.status = 'approved'
            then '✅ ' || v_who || ' approved your ' || case when new.kind = 'delete' then 'delete' else 'change' end
-           else v_who || ' turned down your ' || case when new.kind = 'delete' then 'delete' else 'change' end
+           else '❌ ' || v_who || ' turned down your ' || case when new.kind = 'delete' then 'delete' else 'change' end
       end,
-      case when new.status = 'rejected' and new.reason <> '' then '“' || new.reason || '” · ' else '' end
-        || public.describe_entry_request(new, new.requester_id),
+      concat_ws(' · ',
+        case when new.status = 'rejected' and new.reason <> '' then '“' || new.reason || '”' end,
+        public.describe_entry_request(new, new.requester_id),
+        v_book),
       jsonb_build_object('type', 'approval', 'requestId', new.id, 'entryId', new.entry_id));
   end if;
 

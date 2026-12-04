@@ -24,6 +24,7 @@ import {
   applyRemoteRows,
   getCurrentUserId,
   getSharedBook,
+  getSharedEntry,
   getSharedMemberName,
   ENTRY_SAFETY_TABLES,
   markBooksDelivered,
@@ -31,6 +32,7 @@ import {
   type SharedMessage,
   type SharedTable,
 } from '@/db';
+import { formatMoney } from '@/lib/money';
 import { presentChatMessage } from '@/lib/notifications';
 import { supabase } from '@/lib/supabase';
 
@@ -84,9 +86,32 @@ function announceMessage(row: SharedMessage): void {
       : book
         ? `${sender} · ${book}`
         : sender,
-    // A vanishing message is never previewed — the server holds to that too.
-    body: row.vanish_at ? 'Sent a message' : row.body.trim() || 'Shared an entry',
+    body: messagePreview(row),
   });
+}
+
+/**
+ * The body of a chat notification, worded exactly as notify_shared_message in
+ * supabase/notifications.sql words it.
+ */
+function messagePreview(row: SharedMessage): string {
+  // A vanishing message is never previewed — the server holds to that too.
+  if (row.vanish_at) return 'Sent a vanishing message';
+  const text = row.body.trim();
+  if (text) return text;
+  if (!row.entry_id) return 'Sent a message';
+  // An entry shared without a word: say which one. It may not have synced to
+  // this phone yet, and then the plain wording is all there is.
+  const entry = getSharedEntry(row.entry_id);
+  if (!entry) return 'Shared an entry';
+  return `Shared ${entryLabel(entry.note)} · ${formatMoney(Math.abs(entry.amount))}`;
+}
+
+/** notify_entry_label in supabase/notifications.sql: the note in quotes, cut short. */
+function entryLabel(note: string | null | undefined): string {
+  const trimmed = (note ?? '').trim();
+  if (!trimmed) return 'an entry';
+  return trimmed.length > 28 ? `“${trimmed.slice(0, 27).trimEnd()}…”` : `“${trimmed}”`;
 }
 
 /** Applies one row from a change event. */
