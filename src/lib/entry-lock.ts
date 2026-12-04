@@ -13,7 +13,7 @@
  */
 
 import type { SharedEntry, SharedEntryLog, SharedEntryRequest } from '@/db';
-import { formatShortDate } from '@/lib/date';
+import { dateKey, formatShortDate, keyToDate } from '@/lib/date';
 import { formatMoney } from '@/lib/money';
 
 export const FREE_EDIT_HOURS = 24;
@@ -43,6 +43,12 @@ export function freeTimeLeft(entry: Pick<SharedEntry, 'posted_at'>, now = Date.n
   if (minutes < 60) return `${minutes} ${minutes === 1 ? 'minute' : 'minutes'}`;
   const hours = Math.round(minutes / 60);
   return `${hours} ${hours === 1 ? 'hour' : 'hours'}`;
+}
+
+/** Whole days between an entry's date and the day it was added (0 for the same day). */
+export function daysBack(entryDay: string, addedAt: string): number {
+  const added = keyToDate(dateKey(new Date(addedAt))).getTime();
+  return Math.round((added - keyToDate(entryDay).getTime()) / 86400000);
 }
 
 /** Waiting for an answer, and not yet out of time. */

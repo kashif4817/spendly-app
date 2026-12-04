@@ -9,12 +9,21 @@
  */
 
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
-import { useCallback, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, View, type ViewStyle } from 'react-native';
+import { useCallback, useEffect, useState } from 'react';
+import {
+  ActivityIndicator,
+  Modal,
+  Pressable,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+  type ViewStyle,
+} from 'react-native';
 
-import { PromptModal } from '@/components/prompt-modal';
+import { KeyboardAvoider } from '@/components/keyboard-avoider';
 import { ThemedText } from '@/components/themed-text';
-import { Radius, Spacing } from '@/constants/theme';
+import { Radius, Scrim, Spacing } from '@/constants/theme';
 import {
   getSharedMemberName,
   type SharedEntry,
@@ -23,9 +32,10 @@ import {
 } from '@/db';
 import { useTheme } from '@/hooks/use-theme';
 import { confirm, notify } from '@/lib/confirm';
-import { formatDateTime } from '@/lib/date';
+import { dateKey, formatDateTime, formatShortDate, formatTime, todayKey } from '@/lib/date';
 import {
   changesBetween,
+  daysBack,
   entryLabel,
   isRequestOpen,
   logAfter,
@@ -365,12 +375,8 @@ export function useRequestActions() {
 
   /** Mount once beside whatever uses these: the optional "why not?" box. */
   const rejectPrompt = (
-    <PromptModal
+    <ReasonDialog
       visible={!!rejecting}
-      title="Turn down this request?"
-      message="The entry stays as it is. Add a reason if you like — they’ll see it."
-      placeholder="Reason (optional)"
-      confirmLabel="Turn down"
       onSubmit={(value) => {
         void submitReject(value);
       }}
@@ -382,6 +388,127 @@ export function useRequestActions() {
   );
 
   return { busy, approve, rejectThen, cancel, rejectPrompt };
+}
+
+/**
+ * "Turn down this request?" with an optional reason — the same size and shape
+ * as the app's other confirmations (components/confirm-host.tsx), not the
+ * larger rename dialog, which on a phone reached the edges of the screen.
+ */
+function ReasonDialog({
+  visible,
+  onSubmit,
+  onCancel,
+}: {
+  visible: boolean;
+  onSubmit: (reason: string) => void;
+  onCancel: () => void;
+}) {
+  const theme = useTheme();
+  const [reason, setReason] = useState('');
+
+  // Every opening starts empty.
+  useEffect(() => {
+    if (visible) setReason('');
+  }, [visible]);
+
+  return (
+    <Modal visible={visible} transparent animationType="fade" statusBarTranslucent onRequestClose={onCancel}>
+      <KeyboardAvoider style={styles.flex}>
+        <Pressable style={styles.dialogBackdrop} onPress={onCancel} accessibilityLabel="Cancel">
+          {/* Swallows taps so pressing the dialog doesn't dismiss it. */}
+          <Pressable onPress={() => {}} style={styles.dialogWrap}>
+            <View style={[styles.dialog, theme.glassOverlay]}>
+              <ThemedText type="smallBold" style={styles.dialogTitle}>
+                Turn down this request?
+              </ThemedText>
+              <ThemedText type="small" themeColor="textSecondary">
+                The entry stays as it is.
+              </ThemedText>
+              <TextInput
+                value={reason}
+                onChangeText={setReason}
+                placeholder="Reason (optional)"
+                placeholderTextColor={theme.textSecondary}
+                maxLength={300}
+                autoFocus
+                returnKeyType="done"
+                onSubmitEditing={() => onSubmit(reason)}
+                accessibilityLabel="Reason"
+                style={[styles.dialogInput, theme.glassInput, { color: theme.text }]}
+              />
+              <View style={styles.dialogActions}>
+                <Pressable
+                  onPress={onCancel}
+                  accessibilityRole="button"
+                  style={({ pressed }) => [styles.dialogButton, theme.glassWeak, pressed && styles.pressed]}>
+                  <ThemedText type="smallBold" style={{ color: theme.textSecondary }}>
+                    Cancel
+                  </ThemedText>
+                </Pressable>
+                <Pressable
+                  onPress={() => onSubmit(reason)}
+                  accessibilityRole="button"
+                  style={({ pressed }) => [
+                    styles.dialogButton,
+                    styles.dialogDanger,
+                    { backgroundColor: theme.money.out },
+                    pressed && styles.pressed,
+                  ]}>
+                  <ThemedText type="smallBold" style={styles.onFill}>
+                    Turn down
+                  </ThemedText>
+                </Pressable>
+              </View>
+            </View>
+          </Pressable>
+        </Pressable>
+      </KeyboardAvoider>
+    </Modal>
+  );
+}
+
+/**
+ * How a request was answered, as one coloured line: green "Approved by Ali",
+ * red "Turned down by Ali". The same shape either way, so the two read as a
+ * pair wherever they appear.
+ */
+export function DecisionLine({
+  approved,
+  by,
+  me,
+}: {
+  approved: boolean;
+  by: string | null;
+  me: string;
+}) {
+  const tone = useTone(approved ? 'restored' : 'deleted');
+  const who = memberLabel(by, me);
+  return (
+    <View style={styles.decision}>
+      <MaterialIcons name={approved ? 'verified' : 'cancel'} size={12} color={tone.ink} />
+      <Text style={[styles.decisionText, { color: tone.ink }]} numberOfLines={1}>
+        {approved ? 'Approved' : 'Turned down'} by {who === 'You' ? 'you' : who}
+      </Text>
+    </View>
+  );
+}
+
+/** The reason a request was turned down, as a soft red quote. */
+export function ReasonQuote({ reason }: { reason: string }) {
+  const tone = useTone('deleted');
+  return (
+    <View
+      style={[
+        styles.reason,
+        { backgroundColor: withAlpha(TONES.deleted.base, 0.09), borderLeftColor: tone.base },
+      ]}>
+      <MaterialIcons name="format-quote" size={13} color={tone.ink} />
+      <Text style={[styles.reasonText, { color: tone.ink }]} numberOfLines={3}>
+        {reason}
+      </Text>
+    </View>
+  );
 }
 
 /**
@@ -419,7 +546,7 @@ export function RequestCard({
           size={18}
           color={theme.accent}
         />
-        <ThemedText type="smallBold" style={styles.flex}>
+        <ThemedText type="smallBold" style={styles.flex} numberOfLines={1}>
           {requestHeadline(request, me)}
         </ThemedText>
       </View>
@@ -445,11 +572,10 @@ export function RequestCard({
         <ChangeList changes={changes} />
       )}
 
-      {request.status === 'rejected' && !!request.reason && (
-        <ThemedText type="small" themeColor="textSecondary">
-          “{request.reason}”
-        </ThemedText>
+      {(request.status === 'approved' || request.status === 'rejected') && (
+        <DecisionLine approved={request.status === 'approved'} by={request.decided_by} me={me} />
       )}
+      {request.status === 'rejected' && !!request.reason && <ReasonQuote reason={request.reason} />}
 
       <ThemedText type="small" themeColor="textSecondary">
         Asked {formatDateTime(request.created_at)}
@@ -534,7 +660,7 @@ export function logHeadline(log: SharedEntryLog, me: string): string {
     case 'restored':
       return `${who} restored an entry`;
     default:
-      // An add only reaches the log when it's dated more than a week back.
+      // An add only reaches the log when it's back-dated.
       return `${who} added a back-dated entry`;
   }
 }
@@ -546,10 +672,37 @@ export const LOG_ICONS: Record<string, keyof typeof MaterialIcons.glyphMap> = {
   added_late: 'history',
 };
 
+/** "3:45 PM" today, "12 Nov, 3:45 PM" this year, "12 Nov 2025" before that. */
+function shortWhen(iso: string): string {
+  const d = new Date(iso);
+  if (!iso || Number.isNaN(d.getTime())) return '';
+  const key = dateKey(d);
+  if (key === todayKey()) return formatTime(iso);
+  const full = formatShortDate(key); // "12 Nov 2026"
+  if (key.slice(0, 4) !== todayKey().slice(0, 4)) return full;
+  return `${full.slice(0, full.lastIndexOf(' '))}, ${formatTime(iso)}`;
+}
+
+type HistoryStepData = {
+  key: string;
+  /** null for the add itself, which takes the accent rather than a change's colour. */
+  tone: ActivityTone | null;
+  icon: keyof typeof MaterialIcons.glyphMap;
+  title: string;
+  when: string;
+  changes: FieldChange[];
+  /** One line in place of the pills: the money, struck through for a delete. */
+  summary: { amount: number; struck: boolean; rest: string } | null;
+  meta: string | null;
+  approvedBy: string | null;
+};
+
 /**
- * An entry's whole story, oldest first: when it was added, then every change.
- * "Added" isn't a log line (adds aren't logged), so it is drawn from the
- * entry itself.
+ * An entry's whole story, oldest first, as a compact timeline in the same
+ * colours as the book's Activity: when it was added (and, if back-dated, for
+ * which day), then every edit, delete and restore with exactly what changed
+ * and who approved it. "Added" isn't a log line unless it was back-dated, so
+ * it is drawn from the entry itself.
  */
 export function EntryHistory({
   entry,
@@ -562,72 +715,115 @@ export function EntryHistory({
 }) {
   const theme = useTheme();
   const payer = (id: string | null) => memberLabel(id, me);
-  const firstValues = logs.length > 0 && logs[0].action !== 'added_late' ? logBefore(logs[0]) : null;
+
+  const late = logs.find((log) => log.action === 'added_late');
+  const changes = logs.filter((log) => log.action !== 'added_late');
+  // What it said when it was first added: before its first change, or as it is.
+  const first = changes.length > 0 ? logBefore(changes[0]) : null;
+  const addedAt = entry.posted_at ?? entry.created_at;
+  const back = late?.new_day ? daysBack(late.new_day, late.created_at) : 0;
+
+  const steps: HistoryStepData[] = [
+    {
+      key: 'added',
+      tone: late ? 'added_late' : null,
+      icon: late ? 'history' : 'add',
+      title: `${memberLabel(entry.author_id, me)} added it`,
+      when: shortWhen(addedAt),
+      changes: [],
+      summary:
+        first?.amount != null
+          ? { amount: first.amount, struck: false, rest: `${payer(first.payer_id)} paid` }
+          : null,
+      meta: late
+        ? `Back-dated · for ${formatShortDate(late.new_day ?? entry.day)}${back > 0 ? ` · ${back === 1 ? '1 day' : `${back} days`} back` : ''}`
+        : null,
+      approvedBy: null,
+    },
+    ...changes.map((log): HistoryStepData => {
+      const before = logBefore(log);
+      const after = logAfter(log);
+      const verb = log.action === 'deleted' ? 'deleted' : log.action === 'restored' ? 'restored' : 'edited';
+      return {
+        key: log.id,
+        tone: log.action,
+        icon: LOG_ICONS[log.action] ?? 'edit',
+        title: `${memberLabel(log.actor_id, me)} ${verb} it`,
+        when: shortWhen(log.created_at),
+        changes: log.action === 'edited' ? changesBetween(before, after, payer) : [],
+        summary:
+          log.action === 'deleted' && before.amount != null
+            ? { amount: before.amount, struck: true, rest: `${payer(before.payer_id)} paid` }
+            : log.action === 'restored' && after.amount != null
+              ? { amount: after.amount, struck: false, rest: `${payer(after.payer_id)} paid` }
+              : null,
+        meta: null,
+        approvedBy: log.approved_by,
+      };
+    }),
+  ];
 
   return (
-    <View style={[styles.card, theme.glass]}>
-      <ThemedText type="smallBold">History</ThemedText>
-
-      <HistoryStep
-        icon="add"
-        title={`${memberLabel(entry.author_id, me)} added it`}
-        detail={
-          firstValues && firstValues.amount != null
-            ? `${payer(firstValues.payer_id) === 'You' ? 'You paid' : `${payer(firstValues.payer_id)} paid`} ${formatMoney(firstValues.amount)}`
-            : undefined
-        }
-        when={formatDateTime(entry.posted_at ?? entry.created_at)}
-      />
-
-      {logs
-        .filter((log) => log.action !== 'added_late')
-        .map((log) => (
-          <HistoryStep
-            key={log.id}
-            icon={LOG_ICONS[log.action] ?? 'edit'}
-            title={logHeadline(log, me).replace(' an entry', ' it')}
-            changes={
-              log.action === 'edited'
-                ? changesBetween(logBefore(log), logAfter(log), payer)
-                : undefined
-            }
-            when={`${formatDateTime(log.created_at)}${
-              log.approved_by ? ` · approved by ${memberLabel(log.approved_by, me)}` : ''
-            }`}
-          />
-        ))}
+    <View style={[styles.historyCard, theme.glass]}>
+      <View style={styles.historyHead}>
+        <Text style={[styles.historyTitle, { color: theme.textSecondary }]}>HISTORY</Text>
+        <Text style={[styles.historyTitle, { color: theme.textSecondary }]}>{steps.length}</Text>
+      </View>
+      {steps.map((step, index) => (
+        <HistoryRow key={step.key} step={step} me={me} last={index === steps.length - 1} />
+      ))}
     </View>
   );
 }
 
-function HistoryStep({
-  icon,
-  title,
-  detail,
-  changes,
-  when,
-}: {
-  icon: keyof typeof MaterialIcons.glyphMap;
-  title: string;
-  detail?: string;
-  changes?: FieldChange[];
-  when: string;
-}) {
+function HistoryRow({ step, me, last }: { step: HistoryStepData; me: string; last: boolean }) {
   const theme = useTheme();
+  const changeTone = useTone(step.tone ?? 'edited');
+  const ink = step.tone ? changeTone.ink : theme.accentTint;
+  const soft = step.tone ? changeTone.soft : withAlpha(theme.accent, 0.14);
+
   return (
-    <View style={styles.step}>
-      <MaterialIcons name={icon} size={16} color={theme.accent} style={styles.stepIcon} />
-      <View style={styles.flex}>
-        <ThemedText type="smallBold">{title}</ThemedText>
-        {!!detail && (
-          <ThemedText type="small" themeColor="textSecondary">
-            {detail}
+    <View style={styles.historyRow}>
+      {/* The rail: each step's icon, joined to the next by a thin line. */}
+      <View style={styles.rail}>
+        <View style={[styles.railIcon, { backgroundColor: soft }]}>
+          <MaterialIcons name={step.icon} size={14} color={ink} />
+        </View>
+        {!last && <View style={[styles.railLine, { backgroundColor: theme.hero.divider }]} />}
+      </View>
+
+      <View style={[styles.historyBody, !last && styles.historyBodyGap]}>
+        <View style={styles.historyTop}>
+          <ThemedText style={styles.historyText} numberOfLines={1}>
+            {step.title}
           </ThemedText>
+          <Text style={[styles.historyWhen, { color: theme.textSecondary }]}>{step.when}</Text>
+        </View>
+
+        {step.changes.length > 0 && <ChangePills changes={step.changes} tone={step.tone ?? 'edited'} />}
+
+        {step.summary && (
+          <Text style={[styles.historySummary, { color: theme.textSecondary }]} numberOfLines={1}>
+            <Text
+              style={[
+                styles.strong,
+                { color: ink },
+                step.summary.struck && styles.struck,
+              ]}>
+              {formatMoney(step.summary.amount)}
+            </Text>
+            {'  ·  '}
+            {step.summary.rest}
+          </Text>
         )}
-        {changes && changes.length > 0 && <ChangeList changes={changes} />}
-        <ThemedText type="small" themeColor="textSecondary" style={styles.when}>
-          {when}
-        </ThemedText>
+
+        {step.meta && (
+          <Text style={[styles.historyMeta, { color: ink }]} numberOfLines={1}>
+            {step.meta}
+          </Text>
+        )}
+
+        {step.approvedBy && <DecisionLine approved by={step.approvedBy} me={me} />}
       </View>
     </View>
   );
@@ -778,14 +974,153 @@ const styles = StyleSheet.create({
   pressed: {
     opacity: 0.85,
   },
-  when: {
-    marginTop: 2,
+  struck: {
+    textDecorationLine: 'line-through',
   },
-  step: {
-    flexDirection: 'row',
+  // The reason dialog: the same measurements as components/confirm-host.tsx.
+  dialogBackdrop: {
+    flex: 1,
+    backgroundColor: Scrim,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: Spacing.four,
+  },
+  dialogWrap: {
+    width: '100%',
+    maxWidth: 360,
+  },
+  dialog: {
+    borderRadius: Radius.large,
+    padding: Spacing.four,
     gap: Spacing.two,
   },
-  stepIcon: {
-    marginTop: 2,
+  dialogTitle: {
+    fontSize: 19,
+    lineHeight: 26,
+  },
+  dialogInput: {
+    borderRadius: Radius.medium,
+    borderWidth: 1,
+    paddingHorizontal: Spacing.three,
+    paddingVertical: 10,
+    fontSize: 15,
+    minHeight: 44,
+    marginTop: Spacing.one,
+  },
+  dialogActions: {
+    flexDirection: 'row',
+    gap: Spacing.two,
+    marginTop: Spacing.two,
+  },
+  dialogButton: {
+    flex: 1,
+    minHeight: 46,
+    borderRadius: Radius.medium,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: Spacing.three,
+  },
+  dialogDanger: {
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.38)',
+  },
+  onFill: {
+    color: '#ffffff',
+  },
+  decision: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  decisionText: {
+    fontSize: 11.5,
+    lineHeight: 15,
+    fontWeight: '700',
+  },
+  reason: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 4,
+    borderLeftWidth: 2,
+    borderRadius: 6,
+    paddingHorizontal: 8,
+    paddingVertical: 5,
+  },
+  reasonText: {
+    flex: 1,
+    fontSize: 12.5,
+    lineHeight: 17,
+    fontStyle: 'italic',
+  },
+  historyCard: {
+    borderRadius: Radius.card,
+    paddingHorizontal: 12,
+    paddingTop: 10,
+    paddingBottom: 12,
+    gap: Spacing.two,
+  },
+  historyHead: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    paddingHorizontal: 2,
+  },
+  historyTitle: {
+    fontSize: 11,
+    lineHeight: 15,
+    fontWeight: '800',
+    letterSpacing: 0.8,
+  },
+  historyRow: {
+    flexDirection: 'row',
+    gap: 10,
+  },
+  rail: {
+    alignItems: 'center',
+    width: 26,
+  },
+  railIcon: {
+    width: 26,
+    height: 26,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  railLine: {
+    width: 2,
+    flex: 1,
+    borderRadius: 1,
+    marginVertical: 3,
+  },
+  historyBody: {
+    flex: 1,
+    gap: 4,
+    paddingTop: 3,
+  },
+  historyBodyGap: {
+    paddingBottom: Spacing.three,
+  },
+  historyTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.two,
+  },
+  historyText: {
+    flex: 1,
+    fontSize: 14,
+    lineHeight: 19,
+    fontWeight: '700',
+  },
+  historyWhen: {
+    fontSize: 11.5,
+    lineHeight: 15,
+  },
+  historySummary: {
+    fontSize: 12.5,
+    lineHeight: 17,
+  },
+  historyMeta: {
+    fontSize: 11.5,
+    lineHeight: 15,
+    fontWeight: '700',
   },
 });

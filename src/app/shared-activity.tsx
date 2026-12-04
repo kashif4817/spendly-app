@@ -6,9 +6,11 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import {
   ChangePills,
+  DecisionLine,
   entryName,
   LOG_ICONS,
   memberLabel,
+  ReasonQuote,
   RequestBar,
   useTone,
   withAlpha,
@@ -30,9 +32,10 @@ import {
 import { useQuery } from '@/db/hooks';
 import { useTheme } from '@/hooks/use-theme';
 import { notify } from '@/lib/confirm';
-import { dateKey, formatRelativeDay, formatShortDate, formatTime, keyToDate } from '@/lib/date';
+import { dateKey, formatRelativeDay, formatShortDate, formatTime } from '@/lib/date';
 import {
   changesBetween,
+  daysBack,
   FREE_EDIT_HOURS,
   isRequestOpen,
   logAfter,
@@ -43,8 +46,6 @@ import {
 } from '@/lib/entry-lock';
 import { formatMoney } from '@/lib/money';
 import { useSync } from '@/sync/provider';
-
-type IconName = keyof typeof MaterialIcons.glyphMap;
 
 /** One thing that happened, in the order it happened. */
 type Event =
@@ -67,12 +68,6 @@ function matches(event: Event, filter: Filter): boolean {
       // Approved requests are the changes they made, marked with who approved.
       return !!event.log.approved_by;
   }
-}
-
-/** Whole days between an entry's date and the day it was added. */
-function daysBack(entryDay: string, addedAt: string): number {
-  const added = keyToDate(dateKey(new Date(addedAt))).getTime();
-  return Math.round((added - keyToDate(entryDay).getTime()) / 86400000);
 }
 
 const toneOf = (event: Event): ActivityTone =>
@@ -369,7 +364,6 @@ function ActivityRow({
   const theme = useTheme();
   const kind = toneOf(event);
   const tone = useTone(kind);
-  const approvedTone = useTone('restored');
   const payer = (id: string | null) => memberLabel(id, me);
   const paid = (values: EntryValues) => `${payer(values.payer_id)} paid`;
   const day = (values: EntryValues) => (values.day ? formatShortDate(values.day) : '—');
@@ -381,20 +375,23 @@ function ActivityRow({
   // A single line in place of the pills: the money, struck through for a delete.
   let summary: { amount: number | null; struck: boolean; rest: string } | null = null;
   let meta: string;
-  let note: { icon: IconName; text: string; color: string } | null = null;
+  // How a request ended — green approved, red turned down — and why, if said.
+  let decision: { approved: boolean; by: string | null } | null = null;
+  let reason: string | null = null;
 
   if (event.kind === 'rejected') {
+    // Read like an approved change: who asked for what in the header, then
+    // the outcome as its own coloured line underneath.
     const r = event.request;
     const before = requestBefore(r);
-    who = memberLabel(r.decided_by, me);
-    verb = 'turned down';
-    object = `${r.requester_id === me ? 'your' : `${memberLabel(r.requester_id, me)}’s`} ${
-      r.kind === 'delete' ? 'delete of' : 'change to'
-    } ${entryName(before)}`;
+    who = memberLabel(r.requester_id, me);
+    verb = r.kind === 'delete' ? 'asked to delete' : 'asked to change';
+    object = entryName(before);
     if (r.kind === 'edit') changes = changesBetween(before, requestAfter(r), payer);
     else summary = { amount: r.old_amount, struck: false, rest: `${paid(before)} · ${day(before)}` };
     meta = `Entry of ${day(before)}`;
-    if (r.reason) note = { icon: 'format-quote', text: r.reason, color: theme.textSecondary };
+    decision = { approved: false, by: r.decided_by };
+    reason = r.reason || null;
   } else {
     const log = event.log;
     const before = logBefore(log);
@@ -429,13 +426,7 @@ function ActivityRow({
         meta = `For ${day(after)}${back > 0 ? ` · ${back === 1 ? '1 day' : `${back} days`} back` : ''}`;
       }
     }
-    if (log.approved_by) {
-      note = {
-        icon: 'verified',
-        text: `Approved by ${memberLabel(log.approved_by, me)}`,
-        color: approvedTone.ink,
-      };
-    }
+    if (log.approved_by) decision = { approved: true, by: log.approved_by };
   }
 
   return (
@@ -453,7 +444,7 @@ function ActivityRow({
 
       <View style={styles.rowBody}>
         <View style={styles.rowTop}>
-          <ThemedText style={styles.rowTitle} numberOfLines={2}>
+          <ThemedText style={styles.rowTitle} numberOfLines={1}>
             <Text style={styles.strong}>{who}</Text> {verb} <Text style={styles.strong}>{object}</Text>
           </ThemedText>
           <View style={styles.rowWhen}>
@@ -487,15 +478,10 @@ function ActivityRow({
           <ThemedText themeColor="textSecondary" style={styles.meta} numberOfLines={1}>
             {meta}
           </ThemedText>
-          {note && (
-            <View style={styles.note}>
-              <MaterialIcons name={note.icon} size={12} color={note.color} />
-              <Text style={[styles.meta, { color: note.color }]} numberOfLines={1}>
-                {note.text}
-              </Text>
-            </View>
-          )}
+          {decision && <DecisionLine approved={decision.approved} by={decision.by} me={me} />}
         </View>
+
+        {reason && <ReasonQuote reason={reason} />}
       </View>
     </Pressable>
   );
@@ -648,12 +634,6 @@ const styles = StyleSheet.create({
   meta: {
     fontSize: 11.5,
     lineHeight: 15,
-  },
-  note: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 3,
-    flexShrink: 1,
   },
   empty: {
     alignItems: 'center',
