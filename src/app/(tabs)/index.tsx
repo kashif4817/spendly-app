@@ -12,6 +12,7 @@ import { Segmented } from '@/components/segmented';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { TransactionRow } from '@/components/transaction-row';
+import { WaitingChanges } from '@/components/waiting-changes';
 import { MoneyColors } from '@/constants/app';
 import { BottomTabInset, MaxContentWidth, Radius, Scrim, Spacing } from '@/constants/theme';
 import {
@@ -164,6 +165,9 @@ export default function DashboardScreen() {
               </Pressable>
             </View>
           </View>
+
+          {/* Only there while something hasn't reached the cloud yet. */}
+          <WaitingChanges />
 
           {/* The period at a glance */}
           <BalanceCard

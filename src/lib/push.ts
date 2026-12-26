@@ -22,7 +22,14 @@ import { Platform } from 'react-native';
 
 import { getMutedBooks, subscribeMutedBooks } from '@/lib/muted-books';
 import { getNotifyOff, subscribeNotifyPrefs } from '@/lib/notification-prefs';
-import { ensureNotificationPermission, ensureSharedChannels } from '@/lib/notifications';
+import {
+  ensureNotificationPermission,
+  ensureSharedChannels,
+  getReminderUtcMinute,
+  reminderHandedOver,
+  reminderKeptHere,
+  setReminderListener,
+} from '@/lib/notifications';
 import { supabase } from '@/lib/supabase';
 
 /** The token this device last registered, so sign-out can retire exactly it. */
@@ -43,7 +50,7 @@ function devicePrefs() {
   };
 }
 
-/** PostgREST's "no such column" — notifications.sql hasn't been run yet. */
+/** PostgREST's "no such column" — the SQL that adds it hasn't been run yet. */
 function isMissingColumn(error: { code?: string } | null): boolean {
   return error?.code === 'PGRST204';
 }
@@ -65,6 +72,26 @@ async function syncDevicePrefs(): Promise<void> {
   }
 }
 
+/**
+ * Tell the server when to send the daily reminder, straight after it changes.
+ * Until that lands the phone's own alarm covers it (lib/notifications.ts), and
+ * a failure is put right by the next registration.
+ */
+async function syncReminder(): Promise<void> {
+  const token = registered;
+  if (!token) return;
+  try {
+    const { error } = await supabase
+      .from('push_tokens')
+      .update({ remind_at: await getReminderUtcMinute(), updated_at: new Date().toISOString() })
+      .eq('id', token);
+    if (!error) await reminderHandedOver();
+  } catch {
+    // Offline. The phone's alarm stays.
+  }
+}
+
+setReminderListener(() => void syncReminder());
 subscribeMutedBooks(() => void syncDevicePrefs());
 subscribeNotifyPrefs(() => void syncDevicePrefs());
 
@@ -115,14 +142,22 @@ export async function registerPushToken(userId: string): Promise<void> {
       deleted: false,
       updated_at: new Date().toISOString(),
     };
-    let { error } = await supabase.from('push_tokens').upsert({ ...row, ...devicePrefs() });
-    // A project that hasn't run notifications.sql yet has no columns for the
-    // lists. Registering without them still gets this phone its pushes —
-    // just without the per-phone filtering until the SQL lands.
+    const prefs = { ...row, ...devicePrefs() };
+    let { error } = await supabase
+      .from('push_tokens')
+      .upsert({ ...prefs, remind_at: await getReminderUtcMinute() });
+    const serverReminds = !error;
+    // A project that hasn't run daily-reminder.sql has no column for the
+    // reminder, and one that hasn't run notifications.sql has none for the
+    // lists. Registering without them still gets this phone its pushes: the
+    // reminder stays an alarm on the phone, and nothing is filtered per phone,
+    // until the SQL lands.
+    if (isMissingColumn(error)) ({ error } = await supabase.from('push_tokens').upsert(prefs));
     if (isMissingColumn(error)) ({ error } = await supabase.from('push_tokens').upsert(row));
     if (error) return;
 
     registered = token;
+    await (serverReminds ? reminderHandedOver() : reminderKeptHere());
   } catch {
     // Offline, no credentials in this build, or permission declined. Chat
     // still works over realtime — see the note at the top of this file.

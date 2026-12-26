@@ -117,6 +117,7 @@ export default function RootLayout() {
                       <Stack.Screen name="ledger" options={{ presentation: 'modal', title: 'Add loan' }} />
                       <Stack.Screen name="split" options={{ presentation: 'modal', title: 'Split a bill' }} />
                       <Stack.Screen name="budgets" options={{ presentation: 'modal', title: 'Monthly budgets' }} />
+                      <Stack.Screen name="reports" options={{ title: 'Expense Reports' }} />
                       <Stack.Screen name="profile" options={{ title: 'Profile' }} />
                       <Stack.Screen name="security" options={{ presentation: 'modal', title: 'Security' }} />
                       <Stack.Screen name="settings-appearance" options={{ title: 'Appearance' }} />

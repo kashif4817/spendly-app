@@ -8,9 +8,9 @@
  *   • Pull asks for the shared tables with NO owner filter at all. Row Level
  *     Security already limits the result to books you belong to, which is both
  *     simpler and safer than trusting the client to filter correctly.
- *   • Push only ever sends `shared_entries`. Creating a book, joining one and
- *     rotating a code are server-side functions, so there's nothing else a
- *     client needs to upload.
+ *   • Creating a book, joining one and rotating a code are server-side
+ *     functions, so push never uploads a book or a membership. The owner's
+ *     access setting is queued, but goes up through a function as well.
  *
  * Creating and joining need a connection (a code has to come from the server).
  * Everything after that — adding entries, editing, deleting — works offline and
@@ -26,6 +26,7 @@ import {
   markBooksDelivered,
   deleteSharedBookLocally,
   renameSharedBookLocally,
+  setBookAccess,
   setBookExpiryLocally,
   setBookPinnedLocally,
   setBookVanishLocally,
@@ -39,6 +40,7 @@ import {
   setTableCursor,
   upsertSharedBook,
   upsertSharedMember,
+  type BookAccess,
   type SharedBook,
   type SharedTable,
 } from '@/db';
@@ -58,6 +60,7 @@ function describe(error: { message?: string } | null): string {
   if (raw.includes('INVALID_CODE')) return 'That code doesn’t match any book. Check it and try again.';
   if (raw.includes('CODE_EXPIRED')) return 'That code has expired. Ask your friend for a fresh one.';
   if (raw.includes('BOOK_FULL')) return 'That book already has two people in it.';
+  if (raw.includes('BOOK_READ_ONLY')) return 'You can view this book but not change it.';
   if (raw.includes('NOT_OWNER')) return 'Only the person who created the book can change the code.';
   if (raw.includes('NOT_SIGNED_IN')) return 'You need to be signed in to do that.';
   if (raw.includes('NOBODY_TO_REMIND')) return 'Nobody else has joined this book yet.';
@@ -88,14 +91,25 @@ function adoptBook(book: SharedBook, userId: string): void {
   });
 }
 
-/** Create a book and become its owner. Needs a connection. */
-export async function createSharedBook(name: string, userId: string): Promise<SharedBook> {
+/**
+ * Create a book and become its owner. Needs a connection.
+ *
+ * `access` is what the person who joins may do. Every book starts as read and
+ * write on the server, so read only is set the way it is from the book's menu:
+ * at once on this phone, and queued for the server.
+ */
+export async function createSharedBook(
+  name: string,
+  userId: string,
+  access: BookAccess = 'write'
+): Promise<SharedBook> {
   const id = Crypto.randomUUID();
   const { data, error } = await supabase.rpc('create_book', { p_id: id, p_name: name });
   if (error || !data) throw new SharedBookError(describe(error));
 
   const book = data as SharedBook;
   adoptBook(book, userId);
+  if (access === 'read') setBookAccess(book.id, 'read');
   return book;
 }
 
@@ -259,16 +273,23 @@ async function cacheMemberProfiles(): Promise<void> {
  * right; the flag keeps it to one.
  */
 const ENTRIES_REFETCHED_KEY = 'spendly.shared.entriesRefetched.v1';
-let entriesRefetched: boolean | null = null;
 
-async function refetchEntriesOnce(): Promise<void> {
-  if (entriesRefetched === null) {
-    entriesRefetched = (await AsyncStorage.getItem(ENTRIES_REFETCHED_KEY).catch(() => null)) === '1';
+/**
+ * The same for books and their `member_access`: a book made read only before
+ * this phone had the update came down without it, and would go on showing
+ * buttons the server refuses.
+ */
+const BOOKS_REFETCHED_KEY = 'spendly.shared.booksRefetched.v1';
+
+const refetched = new Set<string>();
+
+async function refetchOnce(table: SharedTable, key: string): Promise<void> {
+  if (refetched.has(key)) return;
+  if ((await AsyncStorage.getItem(key).catch(() => null)) !== '1') {
+    if ((await pullTable(table, null)) === false) return; // offline: next time
+    await AsyncStorage.setItem(key, '1').catch(() => {});
   }
-  if (entriesRefetched) return;
-  if ((await pullTable('shared_entries', null)) === false) return; // offline: next time
-  entriesRefetched = true;
-  await AsyncStorage.setItem(ENTRIES_REFETCHED_KEY, '1').catch(() => {});
+  refetched.add(key);
 }
 
 /**
@@ -327,7 +348,8 @@ export async function pullShared(): Promise<boolean> {
     if (newest === false) return false;
     if (separate.some((r) => r.status === 'rejected' || r.value === false)) return false;
 
-    await refetchEntriesOnce();
+    await refetchOnce('shared_entries', ENTRIES_REFETCHED_KEY);
+    await refetchOnce('shared_books', BOOKS_REFETCHED_KEY);
 
     // Only worth a request when a member turned up that we have no name for.
     await cacheMemberProfiles();

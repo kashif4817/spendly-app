@@ -28,6 +28,7 @@ import { BottomTabInset, MaxContentWidth, Radius, Spacing } from '@/constants/th
 import {
   addLedgerEntry,
   addSharedEntry,
+  canWriteBook,
   combineLedgerTotals,
   createPerson,
   deleteLedgerEntry,
@@ -180,6 +181,8 @@ type Row = PersonBalance & {
   unread?: number;
   /** The other member's change requests waiting on your approval. */
   awaitingApproval?: number;
+  /** A shared book its owner has made read only for you. */
+  readOnly?: boolean;
   /** Stable list key — two books could carry the same display name. */
   key: string;
 };
@@ -322,6 +325,7 @@ export default function PeopleScreen() {
       otherName: book.otherName,
       unread: book.unread,
       awaitingApproval: book.awaitingApproval,
+      readOnly: !book.canWrite,
       key: `book:${book.id}`,
     }));
 
@@ -606,6 +610,12 @@ export default function PeopleScreen() {
       return;
     }
 
+    // Asked after the sync above, which is what may have just changed it.
+    if (!canWriteBook(bookId, me)) {
+      notify('You can view this book but not change it.');
+      return;
+    }
+
     const balance = getSharedBalance(bookId, me);
     const amount = Math.abs(balance);
     if (amount < SETTLED_EPSILON) {
@@ -793,18 +803,20 @@ export default function PeopleScreen() {
   const moneyActions = (person: Row): SheetAction[] => {
     const open = Math.abs(person.balance) >= SETTLED_EPSILON;
     const actions: SheetAction[] = [];
-    if (open) {
+    if (open && !person.readOnly) {
       actions.push({
         label: `Settle up · ${formatMoney(Math.abs(person.balance))}`,
         icon: 'check-circle-outline',
         onPress: () => settle(person),
       });
     }
-    actions.push({
-      label: 'Record a payment',
-      icon: 'add-card',
-      onPress: () => recordPayment(person),
-    });
+    if (!person.readOnly) {
+      actions.push({
+        label: 'Record a payment',
+        icon: 'add-card',
+        onPress: () => recordPayment(person),
+      });
+    }
     if (open && person.phone) {
       actions.push({
         label: 'Remind on WhatsApp',
@@ -837,6 +849,11 @@ export default function PeopleScreen() {
     return actions;
   };
 
+  const renameAction = (person: Row): SheetAction[] =>
+    person.readOnly
+      ? []
+      : [{ label: 'Rename', icon: 'edit', onPress: () => setRenameFor(person) }];
+
   const sheetActions = (person: Row): SheetAction[] =>
     isShared(person)
       ? [
@@ -852,11 +869,7 @@ export default function PeopleScreen() {
             icon: person.archived ? 'unarchive' : 'archive',
             onPress: () => archive(person, !person.archived),
           },
-          {
-            label: 'Rename',
-            icon: 'edit',
-            onPress: () => setRenameFor(person),
-          },
+          ...renameAction(person),
           {
             label: 'Open shared book',
             icon: 'groups',
@@ -944,7 +957,7 @@ export default function PeopleScreen() {
    */
   const swipeActions = (person: Row): { left?: SwipeAction; right?: SwipeAction } => ({
     left:
-      Math.abs(person.balance) >= SETTLED_EPSILON
+      Math.abs(person.balance) >= SETTLED_EPSILON && !person.readOnly
         ? {
             icon: 'check-circle-outline',
             label: 'Settle',

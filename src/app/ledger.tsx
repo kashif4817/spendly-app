@@ -5,7 +5,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import {
   AmountField,
-  DateStepper,
+  DateField,
   FormCard,
   FormInput,
   FormLink,
@@ -188,9 +188,7 @@ export default function LedgerEntryScreen() {
               <FormInput value={note} onChangeText={setNote} placeholder="e.g. For groceries" />
             </FormRow>
 
-            <FormRow icon="event" label="Date">
-              <DateStepper day={day} onChange={setDay} color={accent} />
-            </FormRow>
+            <DateField day={day} onChange={setDay} color={accent} />
           </FormCard>
 
           <PrimaryButton label={editId ? 'Save changes' : title} onPress={onSave} color={accent} />

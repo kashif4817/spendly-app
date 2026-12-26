@@ -13,7 +13,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
-import { ActionSheet } from '@/components/action-sheet';
+import { ActionSheet, type SheetAction } from '@/components/action-sheet';
 import { UnreadBadge } from '@/components/chat';
 import { DragGroup, DragItem } from '@/components/drag-list';
 import { GlassButton } from '@/components/glass';
@@ -32,6 +32,7 @@ import { MoneyColors } from '@/constants/app';
 import { MaxContentWidth, Radius, Spacing } from '@/constants/theme';
 import {
   addSharedEntry,
+  canWriteBook,
   getBookFlags,
   getBookMembers,
   getCurrentUserId,
@@ -45,8 +46,10 @@ import {
   getUnreadCount,
   getUnseenActivityCount,
   reorderSharedDay,
+  setBookAccess,
   setBookArchived,
   setBookPinned,
+  type BookAccess,
 } from '@/db';
 import { AwaitingMark, EditedTag, RequestBar } from '@/components/entry-safety';
 import { useQuery } from '@/db/hooks';
@@ -71,6 +74,9 @@ import { isRealtimeLive } from '@/sync/realtime';
 import { useSync } from '@/sync/provider';
 
 const SETTLED_EPSILON = 0.005;
+
+/** What a day offers to drag when the book is read only: nothing. */
+const NOT_REORDERABLE: string[] = [];
 
 /**
  * How long to keep saying "checking" before admitting the saved balance is
@@ -119,6 +125,14 @@ export default function SharedBookScreen() {
   const me = getCurrentUserId() ?? '';
   const book = useQuery(() => getSharedBook(bookId), [bookId]);
   const entries = useQuery(() => getSharedEntries(bookId), [bookId]);
+  /**
+   * What you may do here. The person who created the book sets it for the one
+   * who joined; both answers come from this phone's copy, so they hold
+   * offline. Without write access every control that changes the book is left
+   * out rather than disabled, and the setting itself is never shown.
+   */
+  const canWrite = useQuery(() => canWriteBook(bookId, me), [bookId, me]);
+  const isOwner = !!book && book.owner_id === me;
   const balance = useQuery(() => getSharedBalance(bookId, me), [bookId, me]);
   /**
    * Entries still queued for upload. The outbox lives in the same database, so
@@ -127,7 +141,12 @@ export default function SharedBookScreen() {
    * reads as synced — which is why their entries already looked right.
    */
   const pending = useQuery(() => new Set(getPendingRowIds('shared_entries')));
-  const hasPendingChanges = entries.some((entry) => pending.has(entry.id));
+  /** The access setting, changed here and not yet on the server. */
+  const accessPending = useQuery(
+    () => getPendingRowIds('shared_books').includes(bookId),
+    [bookId]
+  );
+  const hasPendingChanges = accessPending || entries.some((entry) => pending.has(entry.id));
 
   const flags = useQuery(() => getBookFlags(bookId), [bookId]);
   /**
@@ -165,7 +184,7 @@ export default function SharedBookScreen() {
     [entries, me]
   );
 
-  const reorderable = days.some((group) => group.ids.length > 1);
+  const reorderable = canWrite && days.some((group) => group.ids.length > 1);
   /** A row is in the air — the list mustn't scroll out from under it. */
   const [dragging, setDragging] = useState(false);
 
@@ -281,6 +300,7 @@ export default function SharedBookScreen() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [renameOpen, setRenameOpen] = useState(false);
   const [codeOpen, setCodeOpen] = useState(false);
+  const [accessOpen, setAccessOpen] = useState(false);
   const setNotice = (message: string) => notify(message);
 
   // Who the other person is. Taken from the membership rows, not from the
@@ -342,7 +362,7 @@ export default function SharedBookScreen() {
   const settleUp = () => {
     // The one action whose AMOUNT is the balance, so it is the one action that
     // genuinely needs a confirmed one. Adding an entry only ever appends.
-    if (settled || !otherId || freshness !== 'current') return;
+    if (!canWrite || settled || !otherId || freshness !== 'current') return;
     // If they owe you, the settling payment comes from them.
     addSharedEntry({
       bookId,
@@ -383,6 +403,31 @@ export default function SharedBookScreen() {
   }
 
   const waiting = !otherId;
+  const access: BookAccess = book.member_access === 'read' ? 'read' : 'write';
+
+  const accessChoice = (value: BookAccess, label: string): SheetAction => ({
+    label,
+    icon: access === value ? 'radio-button-checked' : 'radio-button-unchecked',
+    onPress: () => {
+      if (access !== value) setBookAccess(bookId, value);
+    },
+  });
+  const ownerActions: SheetAction[] = isOwner
+    ? [
+        {
+          label: `Member access: ${access === 'read' ? 'Read only' : 'Read and write'}`,
+          icon: 'manage-accounts',
+          onPress: () => setAccessOpen(true),
+        },
+      ]
+    : [];
+  // The server only takes a new code from the owner.
+  const newCodeAction: SheetAction[] = isOwner
+    ? [{ label: 'Create a new code', icon: 'autorenew', onPress: rotate }]
+    : [];
+  const renameActions: SheetAction[] = canWrite
+    ? [{ label: 'Rename', icon: 'edit', onPress: () => setRenameOpen(true) }]
+    : [];
 
   const liveLabel = checking
     ? 'Checking for shared updates…'
@@ -418,6 +463,29 @@ export default function SharedBookScreen() {
       <Stack.Screen
         options={{
           title: book.name || 'Shared book',
+          // Says why the buttons are missing, under the name like the chat's
+          // status line. Only the person it applies to sees it. Set to
+          // undefined rather than left out: options are merged, so a missing
+          // key would keep the label after the book is opened up again.
+          headerTitle: canWrite
+            ? undefined
+            : () => (
+                <View
+                  style={styles.readOnlyTitle}
+                  accessible
+                  accessibilityRole="header"
+                  accessibilityLabel={`${book.name || 'Shared book'}. Read only`}>
+                  <ThemedText style={styles.readOnlyName} numberOfLines={1}>
+                    {book.name || 'Shared book'}
+                  </ThemedText>
+                  <View style={styles.readOnlyLine}>
+                    <MaterialIcons name="visibility" size={12} color={theme.textSecondary} />
+                    <ThemedText themeColor="textSecondary" style={styles.readOnlyText}>
+                      Read only
+                    </ThemedText>
+                  </View>
+                </View>
+              ),
           headerRight: () => (
             <View style={styles.headerActions}>
               {/* Beside Refresh, and before it: the thread is the one thing
@@ -554,17 +622,19 @@ export default function SharedBookScreen() {
               {/* Recording who paid only ever APPENDS a row, so it never
                   needed the balance to be confirmed first. Waiting on a sync
                   to enable these is what made the book feel slow. */}
-              <StatementActions>
-                <ActionButton label="I paid" tone="in" onPress={() => add(me)} />
-                <ActionButton
-                  label={otherName ? `${otherName.split(' ')[0]} paid` : 'They paid'}
-                  tone="out"
-                  disabled={!otherId}
-                  onPress={() => otherId && add(otherId)}
-                />
-              </StatementActions>
+              {canWrite && (
+                <StatementActions>
+                  <ActionButton label="I paid" tone="in" onPress={() => add(me)} />
+                  <ActionButton
+                    label={otherName ? `${otherName.split(' ')[0]} paid` : 'They paid'}
+                    tone="out"
+                    disabled={!otherId}
+                    onPress={() => otherId && add(otherId)}
+                  />
+                </StatementActions>
+              )}
 
-              {!settled && otherId && (
+              {canWrite && !settled && otherId && (
                 <SettleButton
                   // Settling turns the balance into a real payment, so this is
                   // the one control that waits for a balance we've confirmed.
@@ -593,7 +663,7 @@ export default function SharedBookScreen() {
                   including rows the other person wrote. Only the AMOUNTS are
                   the author's to change. */}
               <DragGroup
-                ids={group.ids}
+                ids={canWrite ? group.ids : NOT_REORDERABLE}
                 onDragChange={setDragging}
                 onReorder={(ids) => reorderDay(group.day, ids)}>
                 {group.data.map((item, index) => {
@@ -645,7 +715,9 @@ export default function SharedBookScreen() {
             // their way down.
             checking ? null : (
               <ThemedText type="small" themeColor="textSecondary" style={styles.empty}>
-                No entries yet. Use the buttons above to record who paid.
+                {canWrite
+                  ? 'No entries yet. Use the buttons above to record who paid.'
+                  : 'No entries yet.'}
               </ThemedText>
             )
           }
@@ -689,7 +761,8 @@ export default function SharedBookScreen() {
             icon: flags.archived ? 'unarchive' : 'archive',
             onPress: () => setBookArchived(bookId, !flags.archived),
           },
-          { label: 'Rename', icon: 'edit', onPress: () => setRenameOpen(true) },
+          ...ownerActions,
+          ...renameActions,
           { label: 'Show join code', icon: 'qr-code', onPress: () => setCodeOpen(true) },
           {
             label: 'Leave book',
@@ -714,9 +787,22 @@ export default function SharedBookScreen() {
         title={book.join_code ? `Code: ${book.join_code}` : 'No code'}
         actions={[
           { label: 'Share code', icon: 'share', onPress: shareCode },
-          { label: 'Create a new code', icon: 'autorenew', onPress: rotate },
+          ...newCodeAction,
         ]}
         onClose={() => setCodeOpen(false)}
+      />
+
+      <ActionSheet
+        visible={accessOpen}
+        title={`What ${otherName ?? 'the person who joins'} can do`}
+        header={
+          <ThemedText type="small" themeColor="textSecondary" style={styles.sheetNote}>
+            Read only means they see every entry and can still chat, but can’t add, change or settle
+            anything. Your own changes then need no approval, and show in the book’s Activity.
+          </ThemedText>
+        }
+        actions={[accessChoice('write', 'Read and write'), accessChoice('read', 'Read only')]}
+        onClose={() => setAccessOpen(false)}
       />
 
       <PromptModal
@@ -796,6 +882,25 @@ const styles = StyleSheet.create({
     marginBottom: Spacing.two,
     minHeight: 28,
   },
+  // The same sizes as the chat's header title, so the two screens match.
+  readOnlyTitle: {
+    flexShrink: 1,
+    justifyContent: 'center',
+  },
+  readOnlyName: {
+    fontSize: 17,
+    lineHeight: 22,
+    fontWeight: 600,
+  },
+  readOnlyLine: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  readOnlyText: {
+    fontSize: 12,
+    lineHeight: 16,
+  },
   headerActions: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -868,6 +973,10 @@ const styles = StyleSheet.create({
   },
   center: {
     textAlign: 'center',
+  },
+  sheetNote: {
+    paddingHorizontal: Spacing.two,
+    paddingBottom: Spacing.one,
   },
 });
 

@@ -13,6 +13,9 @@
 --      After that the database refuses, and the change has to go through a
 --      request the other member approves. Deleting is locked too — otherwise
 --      "delete it and add it again" would walk straight round the lock.
+--      The one exception is a book its owner has made read only for the other
+--      member (book-access.sql): the owner's changes apply at once there, and
+--      are only logged.
 --
 --   2. AN ACTIVITY LOG. Every edit, delete and restore, and every entry added
 --      for a day before the one it was added on (Pakistan time), is written
@@ -118,6 +121,9 @@ $$;
 
 -- 3) The guard: checks, frozen fields and the lock ---------------------------
 --
+-- Repeated in book-access.sql, so that file alone brings the lock up to date.
+-- Change both together.
+--
 -- BEFORE INSERT OR UPDATE. Invoker (not definer) on purpose, so `current_user`
 -- says who is really writing: `authenticated` for a phone, the owner inside
 -- this project's own definer functions.
@@ -172,9 +178,20 @@ begin
 
   -- The lock. Content changes, deletes and restores all count; `sort` alone
   -- (reordering) and a re-upload of an unchanged row do not.
+  --
+  -- Not for the owner of a book that is read only for the other member
+  -- (book-access.sql): there is nobody to ask, so the change simply goes into
+  -- the activity log. Read through to_jsonb because the column doesn't exist
+  -- until that file has been run.
   if current_user in ('authenticated', 'anon')
      and (v_content or new.deleted is distinct from old.deleted)
-     and now() > old.posted_at + interval '24 hours' then
+     and now() > old.posted_at + interval '24 hours'
+     and not exists (
+       select 1 from public.shared_books b
+        where b.id = old.book_id
+          and b.owner_id = auth.uid()
+          and to_jsonb(b) ->> 'member_access' = 'read'
+     ) then
     raise exception 'ENTRY_LOCKED';
   end if;
 

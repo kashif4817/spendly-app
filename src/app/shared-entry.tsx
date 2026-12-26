@@ -4,7 +4,7 @@ import { ScrollView, StyleSheet, View } from 'react-native';
 
 import {
   AmountField,
-  DateStepper,
+  DateField,
   FormCard,
   FormInput,
   FormLink,
@@ -21,6 +21,8 @@ import { MoneyColors } from '@/constants/app';
 import { MaxContentWidth, Spacing } from '@/constants/theme';
 import {
   addSharedEntry,
+  canWriteBook,
+  changesNeedApproval,
   deleteSharedEntry,
   getBookMembers,
   getCurrentUserId,
@@ -54,8 +56,10 @@ import {
  *
  * Past its first 24 hours an entry is locked (lib/entry-lock.ts): its author
  * can still propose a change or a delete, but it goes to the other member as
- * a request, and the entry stays exactly as it is until they approve. Either
- * member can open any entry to read its history.
+ * a request, and the entry stays exactly as it is until they approve. In a
+ * book that is read only for the other member there is nobody to ask, so the
+ * owner's changes apply at once. Either member can open any entry to read its
+ * history.
  */
 export default function SharedEntryScreen() {
   const theme = useTheme();
@@ -85,6 +89,9 @@ export default function SharedEntryScreen() {
 
   const bookId = existing?.book_id ?? params.book ?? '';
   const members = useQuery(() => getBookMembers(bookId), [bookId]);
+  // False when the book's owner has made it read only for you.
+  const canWrite = useQuery(() => canWriteBook(bookId, me), [bookId, me]);
+  const needsApproval = useQuery(() => changesNeedApproval(bookId, me), [bookId, me]);
   const otherId = members.find((m) => m.user_id !== me)?.user_id ?? null;
   const otherName = otherId ? (getSharedMemberName(otherId) ?? 'Them') : 'Them';
   const otherFirst = otherName.split(' ')[0];
@@ -109,11 +116,11 @@ export default function SharedEntryScreen() {
   // The server refuses an edit from anyone but the author; mirror that here so
   // the screen never offers an action that would bounce.
   const isAuthor = !isEdit || existing.author_id === me;
-  const locked = isEdit && isEntryLocked(existing);
+  const locked = isEdit && needsApproval && isEntryLocked(existing);
   const waiting = !!openRequest;
   // What the fields may do: nothing at all while a request is out, since the
   // entry is frozen until it's answered.
-  const editable = isAuthor && !waiting;
+  const editable = canWrite && isAuthor && !waiting;
   const changed =
     isEdit &&
     (payerId !== existing.payer_id ||
@@ -211,12 +218,13 @@ export default function SharedEntryScreen() {
   const youPaid = payerId === me;
   const title = !isEdit
     ? 'Add shared entry'
-    : !isAuthor || waiting
+    : !canWrite || !isAuthor || waiting
       ? 'Shared entry'
       : locked
         ? 'Change shared entry'
         : 'Edit shared entry';
-  const timeLeft = isEdit && isAuthor && !locked ? freeTimeLeft(existing) : null;
+  const timeLeft =
+    isEdit && canWrite && isAuthor && needsApproval && !locked ? freeTimeLeft(existing) : null;
 
   // Opened as an existing entry that is no longer here — deleted on the other
   // phone, or by an approved request while this screen was open. Without
@@ -230,6 +238,19 @@ export default function SharedEntryScreen() {
           <ThemedText type="small" themeColor="textSecondary" style={styles.centered}>
             Its details are kept in the book’s Activity.
           </ThemedText>
+        </View>
+      </ThemedView>
+    );
+  }
+
+  // The way in was open when the book was still writable: the owner changed
+  // it while this form was on screen, or an old link led here.
+  if (!isEdit && !canWrite) {
+    return (
+      <ThemedView style={styles.container}>
+        <Stack.Screen options={{ title: 'Shared book' }} />
+        <View style={styles.gone}>
+          <ThemedText type="smallBold">You can’t add entries to this book</ThemedText>
         </View>
       </ThemedView>
     );
@@ -294,11 +315,7 @@ export default function SharedEntryScreen() {
                 editable={editable}
               />
             </FormRow>
-            <FormRow icon="event" label="Date">
-              <View pointerEvents={editable ? 'auto' : 'none'} style={!editable && styles.readOnly}>
-                <DateStepper day={day} onChange={setDay} color={theme.accent} />
-              </View>
-            </FormRow>
+            <DateField day={day} onChange={setDay} color={theme.accent} editable={editable} />
           </FormCard>
 
           {!isAuthor && (
@@ -306,7 +323,7 @@ export default function SharedEntryScreen() {
               Added by {otherName} · only they can change it
             </ThemedText>
           )}
-          {isAuthor && locked && !waiting && (
+          {editable && locked && (
             <ThemedText type="small" themeColor="textSecondary" style={styles.centered} numberOfLines={1}>
               Locked after 24h · changes need {otherName}’s approval
             </ThemedText>

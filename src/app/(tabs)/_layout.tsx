@@ -89,10 +89,11 @@ export default function TabsLayout() {
         }}
       />
       <Tabs.Screen
-        name="reports"
+        name="cash-counter"
         options={{
-          title: 'Reports',
-          tabBarIcon: (props) => <TabIcon name="bar-chart" {...props} />,
+          // "Cash counter" in full doesn't fit a fifth of a small phone.
+          title: 'Cash',
+          tabBarIcon: (props) => <TabIcon name="payments" {...props} />,
         }}
       />
       <Tabs.Screen

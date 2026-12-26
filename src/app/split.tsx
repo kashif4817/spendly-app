@@ -6,7 +6,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import {
   AmountField,
-  DateStepper,
+  DateField,
   FormCard,
   FormInput,
   FormRow,
@@ -69,7 +69,8 @@ export default function SplitScreen() {
    *
    * Archived people are left out on purpose: they are the ones you have
    * deliberately put away, and a bill is not the moment to bring them back. A
-   * book nobody has joined has no second member to owe anything.
+   * book nobody has joined has no second member to owe anything, and a book
+   * that is read only for you can't take the entry.
    */
   const parties = useMemo<SplitParty[]>(
     () => [
@@ -81,7 +82,7 @@ export default function SplitScreen() {
           kind: 'person' as const,
         })),
       ...books
-        .filter((book) => !book.archived && !book.pending)
+        .filter((book) => !book.archived && !book.pending && book.canWrite)
         .map((book) => ({
           id: `b:${book.id}`,
           name: book.name?.trim() || book.otherName || 'Shared book',
@@ -238,7 +239,7 @@ export default function SplitScreen() {
 
       const bookId = entry.party.id.slice(2);
       const book = books.find((candidate) => candidate.id === bookId);
-      if (!book?.otherUserId) continue;
+      if (!book?.otherUserId || !book.canWrite) continue;
       const id = addSharedEntry({
         bookId,
         // In a book the payer is a member, not a direction: you when they end
@@ -335,9 +336,7 @@ export default function SplitScreen() {
               <FormInput value={note} onChangeText={setNote} placeholder="e.g. Dinner" />
             </FormRow>
 
-            <FormRow icon="event" label="Date">
-              <DateStepper day={day} onChange={setDay} color={theme.accent} />
-            </FormRow>
+            <DateField day={day} onChange={setDay} color={theme.accent} />
           </FormCard>
 
           {/* The arithmetic, spelled out before anything is written. A split

@@ -820,7 +820,8 @@ export function ChatHeaderTitle({
   /** Positive when you are owed; the sign is the whole message. */
   balance?: number;
   theirName: string;
-  onSettle: () => void;
+  /** Left out when you can't change the book: the balance is then just text. */
+  onSettle?: () => void;
 }) {
   const theme = useTheme();
   const hasBalance = balance !== undefined;
@@ -832,16 +833,16 @@ export function ChatHeaderTitle({
   return (
     <Pressable
       onPress={onSettle}
-      disabled={!hasBalance || settled}
+      disabled={!hasBalance || settled || !onSettle}
       hitSlop={6}
       style={({ pressed }) => [styles.headerTitle, pressed && styles.pressed]}
-      accessibilityRole={hasBalance && !settled ? 'button' : 'header'}
+      accessibilityRole={hasBalance && !settled && onSettle ? 'button' : 'header'}
       accessibilityLabel={
         !hasBalance
           ? title
           : settled
             ? `${title}. All settled up`
-            : `${title}. ${youAreOwed ? `${theirName} owes you` : `You owe ${theirName}`} ${formatMoney(amount)}. Tap to settle up`
+            : `${title}. ${youAreOwed ? `${theirName} owes you` : `You owe ${theirName}`} ${formatMoney(amount)}${onSettle ? '. Tap to settle up' : ''}`
       }>
       <ThemedText style={styles.headerName} numberOfLines={1}>
         {title}
