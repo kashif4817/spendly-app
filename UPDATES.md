@@ -90,15 +90,15 @@ eas update --channel production --message "what changed"
 Background the app, reopen it, and the `UpdatePrompt` banner appears. Tap
 **Restart**. If it's ignored, the update applies on the next cold start anyway.
 
-## Background upload (first in the APK after 1.1.2)
+## Background upload (from 1.1.3)
 
 Entries still waiting when the app is left are uploaded without opening it. The
 code is `src/sync/background.ts`, loaded from `index.js`.
 
 - **It needs a new APK.** `expo-background-task` and `expo-task-manager` are
   native. On 1.1.2 the same JS finds they are missing and does nothing, so
-  `eas update` to 1.1.2 stays safe. Bump `version` only when building the APK:
-  once it changes, `eas update` no longer reaches phones on 1.1.2.
+  this code is safe there. Since the bump to 1.1.3, `eas update` reaches only
+  phones that have installed the 1.1.3 APK.
 - **Android picks the time:** at least 15 minutes after the app is left, only
   with a connection, later when saving battery. Force-stopping the app ends it
   until the app is opened again. Xiaomi, Oppo and Vivo may also need Spendly
@@ -113,6 +113,12 @@ code is `src/sync/background.ts`, loaded from `index.js`.
 To try it: turn on airplane mode, add an entry, close the app, wait 15 minutes,
 turn airplane mode off. The entry should reach the other phone within a few
 minutes without opening Spendly on the first one.
+
+## Keep app data (from 1.1.3)
+
+`plugins/keep-data-on-uninstall.js` makes Android 10 and newer offer "Keep app
+data" on uninstall. It is off until the person ticks it, and some phone brands
+don't show it.
 
 ## What's wired up
 
