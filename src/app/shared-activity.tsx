@@ -24,6 +24,7 @@ import {
   getBookRequests,
   getCurrentUserId,
   getEntryLog,
+  getSharedBook,
   getSharedEntry,
   markActivitySeen,
   type SharedEntryLog,
@@ -96,6 +97,7 @@ export default function SharedActivityScreen() {
 
   const logs = useQuery(() => getEntryLog(bookId), [bookId]);
   const requests = useQuery(() => getBookRequests(bookId), [bookId]);
+  const readOnly = useQuery(() => getSharedBook(bookId)?.member_access === 'read', [bookId]);
   const [filter, setFilter] = useState<Filter>('all');
 
   // Read before it's moved, so what was new when you arrived keeps its mark
@@ -277,7 +279,9 @@ export default function SharedActivityScreen() {
             <View style={styles.rules}>
               <MaterialIcons name="lock-outline" size={14} color={theme.textSecondary} />
               <ThemedText themeColor="textSecondary" style={styles.rulesText} numberOfLines={1}>
-                Entries lock after {FREE_EDIT_HOURS}h · changes then need approval
+                {readOnly
+                  ? 'Read-only book · every change is listed here'
+                  : `Entries lock after ${FREE_EDIT_HOURS}h · changes then need approval`}
               </ThemedText>
             </View>
           }

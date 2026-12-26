@@ -49,8 +49,10 @@ import { formatMoney, parseAmount } from '@/lib/money';
  * what made the old pad read as a field of ghosts. These are solid fills with
  * a stated pressed colour, so every key has a visible boundary and visible
  * feedback in both themes.
+ *
+ * Exported for the calendar (date-sheet.tsx), which sits over the same forms.
  */
-const Pad = {
+export const Pad = {
   light: {
     sheet: '#F5F4FE',
     edge: 'rgba(255,255,255,0.95)',

@@ -30,6 +30,10 @@ export class EntryRequestError extends Error {}
 /** The server raises bare codes; the wording lives here. */
 function describe(error: { message?: string } | null): string {
   const raw = error?.message ?? '';
+  if (raw.includes('BOOK_READ_ONLY')) return 'You can view this book but not change it.';
+  if (raw.includes('NO_APPROVAL_NEEDED')) {
+    return 'This book is read only for the other person, so you can change it without asking. Try again in a moment.';
+  }
   if (raw.includes('REQUEST_PENDING')) return 'There’s already a request waiting for this entry.';
   if (raw.includes('NOBODY_TO_ASK')) return 'Nobody else is in this book to approve it.';
   if (raw.includes('NO_CHANGE')) return 'Nothing has changed.';
@@ -174,7 +178,10 @@ export async function sendLockedUploadAsRequest(
       ? { p_amount: change.amount, p_note: change.note, p_day: change.day, p_payer_id: change.payerId }
       : {}),
   });
-  if (error && !isServerAnswer(error)) return { handled: false, restore: async () => {} };
+  // Made read only since the refusal: the change needs no approval now, so the
+  // next cycle can send it as it is.
+  const retry = !!error && (!isServerAnswer(error) || !!error.message?.includes('NO_APPROVAL_NEEDED'));
+  if (retry) return { handled: false, restore: async () => {} };
 
   const what = change.kind === 'delete' ? 'delete' : 'change';
   return {

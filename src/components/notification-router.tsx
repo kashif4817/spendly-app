@@ -19,7 +19,7 @@ type NotificationData = { type?: string; bookId?: string; requestId?: string };
  *              the request, where it can be approved or turned down
  *   reminder — the daily nudge to log spending → straight to "Add expense"
  *
- * Anything else (the test notification) just opens the app.
+ * Anything else just opens the app.
  */
 function destinationOf(data: NotificationData | undefined): Href | null {
   if (data?.type === 'reminder') return '/entry' as Href;

@@ -23,9 +23,11 @@ import {
   SHARED_TABLES,
   SYNC_TABLES,
   type AnyTable,
+  type OutboxEntry,
 } from '@/db';
 import { supabase } from '@/lib/supabase';
 import { isSyncConfigured } from '@/sync/config';
+import { pushBookAccess, reportUndone, undoReadOnlyUpload, type UndoneUpload } from '@/sync/book-access';
 import { sendLockedUploadAsRequest } from '@/sync/entry-requests';
 import { foldCursors, isMissingTable, pullTable } from '@/sync/pull';
 import { pullShared } from '@/sync/shared';
@@ -113,6 +115,11 @@ function isLockedRefusal(table: AnyTable, error: { message?: string } | null): b
   return table === 'shared_entries' && !!error?.message?.includes('ENTRY_LOCKED');
 }
 
+/** The server refused an entry upload because its book is read only for you. */
+function isReadOnlyRefusal(table: AnyTable, error: { message?: string } | null): boolean {
+  return table === 'shared_entries' && !!error?.message?.includes('BOOK_READ_ONLY');
+}
+
 /** Build the row object to upload, forcing the owner and a live (non-deleted) state. */
 function buildUploadRow(table: AnyTable, local: Record<string, any>, userId: string) {
   const row: Record<string, any> = {};
@@ -151,6 +158,67 @@ async function settleLocked(seq: number, rowId: string, local: Record<string, an
   await restore();
 }
 
+type UploadError = { code?: string; message?: string; details?: string };
+
+/**
+ * Everything queued, in the order it should go up. Making a book read only is
+ * also what lets its owner change old entries without asking, so it has to
+ * arrive before the changes made under it.
+ */
+function uploadOrder(): Set<OutboxEntry> {
+  const outbox = getOutbox();
+  const readOnlyFirst = outbox.filter(
+    (entry) =>
+      entry.table_name === 'shared_books' &&
+      getRowForUpload('shared_books', entry.row_id)?.member_access === 'read'
+  );
+  return new Set([...readOnlyFirst, ...outbox]);
+}
+
+/**
+ * Send one queued row and hand back the server's answer. What to do about a
+ * refusal is the caller's business. `local` is the row as this phone has it,
+ * or null for a delete (and for a row that is gone, which has nothing to send).
+ */
+async function upload(
+  entry: OutboxEntry,
+  userId: string
+): Promise<{ error: UploadError | null; local: Record<string, any> | null }> {
+  const table = entry.table_name;
+
+  if (entry.op === 'delete') {
+    // Soft-delete on the server so other devices see the tombstone on pull.
+    // A row that was never uploaded simply matches nothing — harmless.
+    const { error } = await supabase
+      .from(table)
+      .update({ deleted: true, updated_at: new Date().toISOString() })
+      .eq('id', entry.row_id)
+      .eq(ownerColumn(table), userId);
+    return { error, local: null };
+  }
+
+  const local = getRowForUpload(table, entry.row_id);
+  if (!local) return { error: null, local: null };
+
+  const row = buildUploadRow(table, local, userId);
+  let { error } = await supabase.from(table).upsert(row);
+
+  // A droppable column this build knows about and the project doesn't yet
+  // (see OPTIONAL_COLUMNS): send the rest of the row rather than hold a
+  // real entry hostage to a presentational detail. Any other unknown
+  // column is returned as a failure and stays queued, so nothing is
+  // quietly lost.
+  //
+  // `absent in row` is what keeps this a loop and not a spin: a name we
+  // did not actually send cannot be dropped, so asking again would get the
+  // same answer for ever.
+  for (let absent = missingColumn(error); absent && absent in row; absent = missingColumn(error)) {
+    delete row[absent];
+    ({ error } = await supabase.from(table).upsert(row));
+  }
+  return { error, local };
+}
+
 /**
  * Send queued local changes to Supabase.
  *
@@ -166,69 +234,45 @@ async function settleLocked(seq: number, rowId: string, local: Record<string, an
  */
 async function push(userId: string, only?: readonly string[]): Promise<boolean> {
   let allSent = true;
+  const undone: UndoneUpload[] = [];
 
-  for (const entry of getOutbox()) {
+  for (const entry of uploadOrder()) {
     const table = entry.table_name;
     // The shared lane drains only shared rows: a book shouldn't wait on a
     // queued expense, and an expense shouldn't wait on a book.
     if (only && !only.includes(table)) continue;
 
-    if (entry.op === 'delete') {
-      // Soft-delete on the server so other devices see the tombstone on pull.
-      // A row that was never uploaded simply matches nothing — harmless.
-      const { error } = await supabase
-        .from(table)
-        .update({ deleted: true, updated_at: new Date().toISOString() })
-        .eq('id', entry.row_id)
-        .eq(ownerColumn(table), userId);
-      if (isLockedRefusal(table, error)) {
-        await settleLocked(entry.seq, entry.row_id, null);
-        continue;
-      }
+    // A book is never uploaded as a row — only its owner's access setting is.
+    if (table === 'shared_books') {
+      const error = await pushBookAccess(entry.seq, entry.row_id);
       if (error) {
-        if (!isMissingTable(error)) recordFailure(table, entry.row_id, 'delete', error);
+        recordFailure(table, entry.row_id, 'upsert', error);
         allSent = false;
-        continue; // leave it queued, and keep draining the rest
       }
-    } else {
-      const local = getRowForUpload(table, entry.row_id);
-      if (!local) {
-        // Row is gone locally; nothing to upload.
-        removeOutboxEntry(entry.seq);
-        continue;
-      }
-      const row = buildUploadRow(table, local, userId);
-      let { error } = await supabase.from(table).upsert(row);
+      continue;
+    }
 
-      // A droppable column this build knows about and the project doesn't yet
-      // (see OPTIONAL_COLUMNS): send the rest of the row rather than hold a
-      // real entry hostage to a presentational detail. Any other unknown
-      // column falls through to the failure path below and stays queued, so
-      // nothing is quietly lost.
-      //
-      // `absent in row` is what keeps this a loop and not a spin: a name we
-      // did not actually send cannot be dropped, so asking again would get the
-      // same answer for ever.
-      for (let absent = missingColumn(error); absent && absent in row; absent = missingColumn(error)) {
-        delete row[absent];
-        ({ error } = await supabase.from(table).upsert(row));
-      }
-
-      if (isLockedRefusal(table, error)) {
-        await settleLocked(entry.seq, entry.row_id, local);
-        continue;
-      }
-
-      if (error) {
-        if (!isMissingTable(error)) recordFailure(table, entry.row_id, 'upsert', error);
-        allSent = false;
-        continue; // leave it queued, and keep draining the rest
-      }
+    const { error, local } = await upload(entry, userId);
+    if (isLockedRefusal(table, error)) {
+      await settleLocked(entry.seq, entry.row_id, local);
+      continue;
+    }
+    if (isReadOnlyRefusal(table, error)) {
+      const result = await undoReadOnlyUpload(entry.seq, entry.row_id, local);
+      if (result) undone.push(result);
+      else allSent = false;
+      continue;
+    }
+    if (error) {
+      if (!isMissingTable(error)) recordFailure(table, entry.row_id, entry.op, error);
+      allSent = false;
+      continue; // leave it queued, and keep draining the rest
     }
 
     removeOutboxEntry(entry.seq);
   }
 
+  reportUndone(undone);
   return allSent;
 }
 
@@ -253,6 +297,19 @@ async function pull(userId: string): Promise<boolean> {
   return true;
 }
 
+let running: Promise<unknown> = Promise.resolve();
+
+/**
+ * Never two cycles at once. The provider already shares its own, but a
+ * background upload can still be on its last row when the app is opened, and
+ * an older copy of a row must not land on top of a newer one.
+ */
+function oneAtATime<T>(work: () => Promise<T>): Promise<T> {
+  const next = running.then(work);
+  running = next.catch(() => {});
+  return next;
+}
+
 /**
  * Run one full cycle for the signed-in user: push, pull the personal tables,
  * then pull the shared ones.
@@ -262,6 +319,10 @@ async function pull(userId: string): Promise<boolean> {
  */
 export async function runSync(userId: string): Promise<boolean> {
   if (!isSyncConfigured()) return false;
+  return oneAtATime(() => fullCycle(userId));
+}
+
+async function fullCycle(userId: string): Promise<boolean> {
   try {
     // Note push's result does NOT short-circuit the pulls. A rejected row is a
     // problem with that row, not with the connection, and blocking reads on it
@@ -289,6 +350,10 @@ export async function runSync(userId: string): Promise<boolean> {
  */
 export async function runSharedSync(userId: string): Promise<boolean> {
   if (!isSyncConfigured()) return false;
+  return oneAtATime(() => sharedCycle(userId));
+}
+
+async function sharedCycle(userId: string): Promise<boolean> {
   try {
     const pushed = await push(userId, SHARED_TABLES);
     if (!(await pullShared())) return false;
@@ -296,4 +361,45 @@ export async function runSharedSync(userId: string): Promise<boolean> {
   } catch {
     return false; // network blip / offline — try again later
   }
+}
+
+/** Server trouble that passes by itself, as opposed to a no that stays a no. */
+const PASSING_ERROR = /^(PGRST0|08|40|53|57)/;
+
+/**
+ * Send what is queued while the app is closed (see sync/background.ts).
+ *
+ * Uploads only. Pulling waits for the app to be opened, and so does anything
+ * the server refuses: turning a late edit into a request, or taking an entry
+ * back from a read-only book, ends in a message to the user, and there is no
+ * screen here to show it on. Those rows stay queued and the next ordinary
+ * cycle deals with them.
+ *
+ * Resolves with whether it is worth trying again before the app is opened.
+ */
+export async function runBackgroundUpload(
+  userId: string,
+  appIsOpen: () => boolean
+): Promise<boolean> {
+  if (!isSyncConfigured()) return false;
+  return oneAtATime(async () => {
+    let tryAgain = false;
+    for (const entry of uploadOrder()) {
+      if (appIsOpen()) return true; // its own sync takes over from here
+
+      const access = entry.table_name === 'shared_books';
+      const error = access
+        ? await pushBookAccess(entry.seq, entry.row_id)
+        : (await upload(entry, userId)).error;
+
+      if (!error) {
+        if (!access) removeOutboxEntry(entry.seq);
+      } else if (!error.code) {
+        return true; // never reached the server, and nor would the rest
+      } else if (PASSING_ERROR.test(error.code)) {
+        tryAgain = true;
+      }
+    }
+    return tryAgain;
+  }).catch(() => true);
 }

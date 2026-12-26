@@ -4,9 +4,10 @@
  *
  * Two kinds live here:
  *
- *   • the daily "log your spending" reminder — a scheduled local notification
- *     whose preferences (on/off + time) live in AsyncStorage. The app only
- *     ever schedules this one, so enabling cancels any previous and reschedules.
+ *   • the daily "log your spending" reminder, whose preferences (on/off +
+ *     time) live in AsyncStorage. The server sends it once it knows the time
+ *     (supabase/daily-reminder.sql, lib/push.ts); until then it is a local
+ *     alarm, which many phones drop when the app is closed.
  *
  *   • shared-book notifications — chat messages, balance reminders,
  *     reactions, entries added / edited / deleted, and someone joining. All
@@ -29,6 +30,8 @@ import { isNotifyEnabled } from '@/lib/notification-prefs';
 const ENABLED_KEY = 'spendly.reminder.enabled';
 const HOUR_KEY = 'spendly.reminder.hour';
 const MINUTE_KEY = 'spendly.reminder.minute';
+/** '1' once the server has the reminder, so this phone sets no alarm of its own. */
+const SERVER_KEY = 'spendly.reminder.server';
 /**
  * The reminders channel.
  *
@@ -118,8 +121,7 @@ function claimPresented(messageId: string): void {
  * What a notification's data carries.
  *
  *   type      — 'chat' and 'book' for shared books, 'approval' for a change
- *               request on a locked entry, 'reminder' for the daily nudge,
- *               'test' for the test button.
+ *               request on a locked entry, 'reminder' for the daily nudge.
  *   event     — which kind of shared-book notification, matching the switches
  *               in lib/notification-prefs.ts. Older local ones carry none.
  *               For approvals: 'approval' (you're asked) or 'approval_result'.
@@ -331,13 +333,18 @@ export async function presentChatMessage(message: {
   }
 }
 
+/** Told when the reminder is switched or moved — lib/push.ts tells the server. */
+let onReminderChange: (() => void) | null = null;
+
+export function setReminderListener(fn: () => void): void {
+  onReminderChange = fn;
+}
+
 /**
  * Turn the daily reminder on (at hour:minute) or off. Returns false if the user
  * declined notification permission while enabling.
  */
 export async function applyReminder(enabled: boolean, hour: number, minute: number): Promise<boolean> {
-  await cancelReminders();
-
   if (enabled) {
     // THE CHANNEL COMES FIRST, and the order is the whole fix.
     //
@@ -349,42 +356,91 @@ export async function applyReminder(enabled: boolean, hour: number, minute: numb
     // could ever succeed.
     await ensureAndroidChannel();
     if (!(await ensureNotificationPermission())) return false;
-
-    try {
-      await Notifications.scheduleNotificationAsync({
-        content: {
-          title: 'Track today’s spending',
-          body: 'Add what you spent today so your balance stays accurate.',
-          // Routes a tap straight to "Add expense" (components/notification-router).
-          data: { type: 'reminder' } satisfies NotificationData,
-        },
-        trigger: {
-          type: Notifications.SchedulableTriggerInputTypes.DAILY,
-          hour,
-          minute,
-          channelId: CHANNEL_ID,
-        },
-      });
-    } catch {
-      // Scheduling itself was refused. Reported rather than swallowed: the
-      // preference is deliberately NOT saved, so the switch stays off instead
-      // of promising a reminder that was never queued.
-      return false;
-    }
   }
+
+  // The phone's own alarm covers it until the server confirms it has the new
+  // time (`reminderHandedOver`).
+  await cancelReminders();
+  if (enabled && !(await scheduleReminder(hour, minute))) return false;
 
   await AsyncStorage.multiSet([
     [ENABLED_KEY, enabled ? '1' : '0'],
     [HOUR_KEY, String(hour)],
     [MINUTE_KEY, String(minute)],
+    [SERVER_KEY, '0'],
   ]);
+  onReminderChange?.();
   return true;
+}
+
+/** Leave the reminder with the phone as a daily alarm. False if it refused. */
+async function scheduleReminder(hour: number, minute: number): Promise<boolean> {
+  try {
+    await Notifications.scheduleNotificationAsync({
+      content: {
+        title: 'Track today’s spending',
+        body: 'Add what you spent today so your balance stays accurate.',
+        // Routes a tap straight to "Add expense" (components/notification-router).
+        data: { type: 'reminder' } satisfies NotificationData,
+      },
+      trigger: {
+        type: Notifications.SchedulableTriggerInputTypes.DAILY,
+        hour,
+        minute,
+        channelId: CHANNEL_ID,
+      },
+    });
+    return true;
+  } catch {
+    // Reported rather than swallowed: the preference is deliberately NOT
+    // saved, so the switch stays off instead of promising a reminder that was
+    // never queued.
+    return false;
+  }
+}
+
+/**
+ * When the server should send the reminder: minutes after midnight UTC, or
+ * null for never. Worked out afresh each time, so it follows the phone to a
+ * new time zone the next time the app is opened.
+ */
+export async function getReminderUtcMinute(): Promise<number | null> {
+  const { enabled, hour, minute } = await getReminderPrefs();
+  if (!enabled) return null;
+  const at = new Date();
+  at.setHours(hour, minute, 0, 0);
+  return at.getUTCHours() * 60 + at.getUTCMinutes();
+}
+
+/**
+ * The server has the current reminder setting, so the phone's own alarm goes:
+ * keeping both would remind twice.
+ */
+export async function reminderHandedOver(): Promise<void> {
+  await AsyncStorage.setItem(SERVER_KEY, '1');
+  await cancelReminders();
+}
+
+/**
+ * The server doesn't have the reminder (daily-reminder.sql hasn't been run),
+ * so make sure this phone does.
+ */
+export async function reminderKeptHere(): Promise<void> {
+  await AsyncStorage.setItem(SERVER_KEY, '0');
+  const { enabled, hour, minute } = await getReminderPrefs();
+  if (!enabled || (await getQueuedReminders()).length > 0) return;
+  await scheduleReminder(hour, minute);
 }
 
 /**
  * Turn the daily reminder on at the default time the first time the app runs
  * (unless the user has already chosen on/off). Best-effort — needs notification
  * permission, which it requests.
+ *
+ * On later runs it only makes sure the reminder is still queued, and leaves
+ * one that is alone. Android may deliver an alarm late, and queueing it again
+ * on every launch cancelled the day's reminder for anyone who opened the app
+ * before it had come through.
  */
 export async function ensureDefaultReminder(): Promise<void> {
   const chosen = await AsyncStorage.getItem(ENABLED_KEY);
@@ -392,113 +448,42 @@ export async function ensureDefaultReminder(): Promise<void> {
     await applyReminder(true, DEFAULT_HOUR, DEFAULT_MINUTE);
     return;
   }
-  // Already decided. A reminder that is on gets queued afresh, so one
-  // scheduled by an older version — before reminders carried the data that
-  // routes a tap to "Add expense" — picks it up. Only with permission already
-  // granted: this path must never be what puts a prompt in front of someone.
-  const prefs = await getReminderPrefs();
-  if (!prefs.enabled) return;
+  // The server's reminder needs its channel here too: Android drops a push
+  // whose channel doesn't exist.
+  await ensureAndroidChannel();
+  if ((await AsyncStorage.getItem(SERVER_KEY)) === '1') return;
+  // Only with permission already granted: this path must never be what puts a
+  // prompt in front of someone.
   if (!(await Notifications.getPermissionsAsync()).granted) return;
-  await applyReminder(true, prefs.hour, prefs.minute);
+  await reminderKeptHere();
 }
 
 /**
- * Cancel the daily reminder (and any pending test), and nothing else.
+ * The daily reminder as queued with the phone.
  *
- * Not `cancelAllScheduledNotificationsAsync`: a chat notification raised a
- * moment ago is also a scheduled notification for its one second, and
- * changing the reminder's time must not swallow it. Reminders from older
- * versions carry no data at all, which is why the test is "not chat" rather
- * than "is a reminder".
+ * A chat notification raised a moment ago is also a scheduled notification for
+ * its one second, and changing the reminder's time must not swallow it.
+ * Reminders from older versions carry no data at all, which is why the test is
+ * "not chat" rather than "is a reminder".
  */
-async function cancelReminders(): Promise<void> {
+async function getQueuedReminders() {
   const queued = await Notifications.getAllScheduledNotificationsAsync();
-  await Promise.all(
-    queued
-      .filter((request) => !isChat(request.content.data))
-      .map((request) => Notifications.cancelScheduledNotificationAsync(request.identifier))
+  return queued.filter(
+    (request) => (request.content.data as NotificationData | null)?.type !== 'chat'
   );
 }
 
-function isChat(data: unknown): boolean {
-  return (data as NotificationData | null)?.type === 'chat';
+async function cancelReminders(): Promise<void> {
+  await Promise.all(
+    (await getQueuedReminders()).map((request) =>
+      Notifications.cancelScheduledNotificationAsync(request.identifier)
+    )
+  );
 }
 
-/**
- * What the OS will actually let through, and what it has queued.
- *
- * WHY THIS EXISTS: "the reminder doesn't work" has three completely different
- * causes — permission refused, nothing scheduled, or the phone silently
- * dropping an alarm it did accept — and from inside the app they look
- * identical. Each needs a different fix and only one of them is a bug here, so
- * the screen asks the OS rather than guessing.
- */
-export type ReminderStatus = {
-  /** Whether we may post a notification at all. */
-  permission: 'granted' | 'denied' | 'undetermined';
-  /** How many notifications the OS is actually holding for us. */
-  scheduled: number;
-  /** When the daily reminder next fires, or null if it isn't set. */
-  nextAt: Date | null;
-};
-
-export async function getReminderStatus(): Promise<ReminderStatus> {
-  const [perms, queued, prefs] = await Promise.all([
-    Notifications.getPermissionsAsync(),
-    Notifications.getAllScheduledNotificationsAsync(),
-    getReminderPrefs(),
-  ]);
-
-  let nextAt: Date | null = null;
-  if (prefs.enabled) {
-    try {
-      const at = await Notifications.getNextTriggerDateAsync({
-        type: Notifications.SchedulableTriggerInputTypes.DAILY,
-        hour: prefs.hour,
-        minute: prefs.minute,
-      });
-      if (at) nextAt = new Date(at);
-    } catch {
-      // Not every platform can answer this. The count above still tells us
-      // whether anything is queued, which is the part that matters.
-    }
-  }
-
-  return {
-    permission: perms.granted ? 'granted' : perms.canAskAgain ? 'undetermined' : 'denied',
-    // The reminder's own queue — not a chat notification passing through it.
-    scheduled: queued.filter((request) => !isChat(request.content.data)).length,
-    nextAt,
-  };
-}
-
-/**
- * Post a notification in a few seconds' time.
- *
- * The delay is the whole point: it is long enough to put the app in the
- * background first, which is the only way to tell "notifications reach this
- * phone" from "notifications reach this phone while I am looking at it". If
- * this one arrives and the daily reminder never does, the app is scheduling
- * correctly and the phone is dropping the alarm — which is a battery setting,
- * not a bug.
- */
-export async function sendTestNotification(): Promise<boolean> {
-  // Same order as above, and for the same reason.
-  await ensureAndroidChannel();
-  if (!(await ensureNotificationPermission())) return false;
-  await Notifications.scheduleNotificationAsync({
-    content: {
-      title: 'Spendly test',
-      body: 'Reminders can reach you. The daily one will look like this.',
-      data: { type: 'test' } satisfies NotificationData,
-    },
-    trigger: {
-      type: Notifications.SchedulableTriggerInputTypes.TIME_INTERVAL,
-      seconds: 5,
-      channelId: CHANNEL_ID,
-    },
-  });
-  return true;
+/** Whether the phone lets Spendly show notifications at all. */
+export async function notificationsAllowed(): Promise<boolean> {
+  return (await Notifications.getPermissionsAsync()).granted;
 }
 
 /** Human label for a time, e.g. "9:00 PM". */

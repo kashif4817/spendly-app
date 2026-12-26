@@ -1,0 +1,46 @@
+diff --git a/node_modules/expo-background-task/android/src/main/java/expo/modules/backgroundtask/BackgroundTaskScheduler.kt b/node_modules/expo-background-task/android/src/main/java/expo/modules/backgroundtask/BackgroundTaskScheduler.kt
+index f94e78a..7df7bb1 100644
+--- a/node_modules/expo-background-task/android/src/main/java/expo/modules/backgroundtask/BackgroundTaskScheduler.kt
++++ b/node_modules/expo-background-task/android/src/main/java/expo/modules/backgroundtask/BackgroundTaskScheduler.kt
+@@ -79,6 +79,20 @@ object BackgroundTaskScheduler {
+       return false
+     }
+ 
++    val existingWorkInfo = getWorkerInfo(context)
++
++    // During startup/headless restore, task consumers register again while the
++    // unique worker is already scheduled or executing. Replacing it here resets
++    // the pending run or cancels the active run, which can create a
++    // cancel/reschedule loop.
++    if (
++      cancelExisting &&
++      (existingWorkInfo?.state == WorkInfo.State.ENQUEUED || existingWorkInfo?.state == WorkInfo.State.RUNNING)
++    ) {
++      Log.d(TAG, "Worker is already scheduled, skipping cancel-and-replace scheduling.")
++      return true
++    }
++
+     // Stop the current worker (if any)
+     if (cancelExisting) {
+       stopWorker(context)
+@@ -248,7 +262,7 @@ object BackgroundTaskScheduler {
+ 
+     return try {
+       val workInfos = workManager.getWorkInfosForUniqueWork(WORKER_IDENTIFIER).await()
+-      return workInfos.firstOrNull()
++      return selectCurrentWorkInfo(workInfos)
+     } catch (e: Exception) {
+       Log.d(TAG, "Calling getWorkInfosForUniqueWork failed with error " + e.message)
+       null
+@@ -277,3 +291,11 @@ object BackgroundTaskScheduler {
+     }
+   }
+ }
++
++/**
++ * Chaining runs with `ExistingWorkPolicy.APPEND` keeps finished runs in the unique work,
++ * and WorkManager returns them in no fixed order, so the live run must be picked explicitly.
++ */
++internal fun selectCurrentWorkInfo(workInfos: List<WorkInfo>): WorkInfo? =
++  workInfos.firstOrNull { it.state == WorkInfo.State.RUNNING || it.state == WorkInfo.State.ENQUEUED }
++    ?: workInfos.firstOrNull()

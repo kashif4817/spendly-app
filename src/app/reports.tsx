@@ -14,7 +14,7 @@ import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { TransactionRow } from '@/components/transaction-row';
 import { MoneyColors } from '@/constants/app';
-import { BottomTabInset, MaxContentWidth, Radius, Spacing } from '@/constants/theme';
+import { MaxContentWidth, Radius, Spacing } from '@/constants/theme';
 import {
   getAllTransactions,
   getBudgetProgress,
@@ -49,7 +49,7 @@ export default function ReportsScreen() {
   const [period, setPeriod] = useState<Period>('daily');
   const [anchor, setAnchor] = useState(todayKey());
   const [breakdown, setBreakdown] = useState<EntryType>('out');
-  // The dashboard's "Income" shortcut opens this tab on the income breakdown.
+  // The dashboard's "Income" shortcut opens this page on the income breakdown.
   // `at` changes on every tap, so it works again after switching back to Out.
   const params = useLocalSearchParams<{ breakdown?: string; at?: string }>();
   useEffect(() => {
@@ -152,11 +152,6 @@ export default function ReportsScreen() {
 
   const header = (
     <View style={styles.header}>
-      {/* The tab stays "Reports"; the page says what it actually covers. */}
-      <ThemedText type="title" style={styles.title} numberOfLines={1} adjustsFontSizeToFit>
-        Expense Reports
-      </ThemedText>
-
       <Segmented
         value={period}
         onChange={(p) => setPeriod(p)}
@@ -323,7 +318,7 @@ export default function ReportsScreen() {
 
   return (
     <ThemedView style={styles.container}>
-      <SafeAreaView edges={['top']} style={styles.safeArea}>
+      <SafeAreaView edges={['bottom']} style={styles.safeArea}>
         {/* The history search sits partway down the list, so it can be
             anywhere on screen when it takes focus — including behind the
             keyboard. Shrinking the list is what brings it back. */}
@@ -388,15 +383,10 @@ const styles = StyleSheet.create({
   content: {
     paddingHorizontal: Spacing.four,
     paddingTop: Spacing.two,
-    paddingBottom: BottomTabInset + Spacing.four,
+    paddingBottom: Spacing.six,
   },
   header: {
     gap: Spacing.three,
-  },
-  title: {
-    fontSize: 32,
-    lineHeight: 38,
-    fontWeight: '700',
   },
   nav: {
     flexDirection: 'row',

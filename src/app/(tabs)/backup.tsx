@@ -8,6 +8,7 @@ import { GlassDivider } from '@/components/glass';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { BottomTabInset, MaxContentWidth, Radius, Spacing } from '@/constants/theme';
+import { waitingChangeCount } from '@/db';
 import { useTheme } from '@/hooks/use-theme';
 import { confirm } from '@/lib/confirm';
 import { shareApp } from '@/lib/share-app';
@@ -47,6 +48,38 @@ export default function SettingsScreen() {
 
   const initial = (name || email || '?').trim().charAt(0).toUpperCase() || '?';
 
+  /**
+   * Changes that haven't gone up exist on this phone alone, and signing in
+   * with another account clears them (see establishAccount). Counted at the
+   * tap, so the answer is about now.
+   */
+  const confirmSignOut = () => {
+    const waiting = waitingChangeCount();
+    if (waiting === 0) {
+      confirm({
+        title: 'Sign out?',
+        message:
+          'Your data stays safely backed up in the cloud. Sign back in anytime on this or any device to get it all back.',
+        confirmLabel: 'Sign out',
+        destructive: true,
+        onConfirm: logOut,
+      });
+      return;
+    }
+    const one = waiting === 1;
+    confirm({
+      title: one ? '1 change isn’t uploaded yet' : `${waiting} changes aren’t uploaded yet`,
+      message: `${one ? 'It’s' : 'They’re'} only on this phone. Sign back in here with this account and ${
+        one ? 'it' : 'they'
+      }’ll upload. If a different account signs in first, ${
+        one ? 'it’s' : 'they’re'
+      } deleted for good.`,
+      confirmLabel: 'Sign out',
+      destructive: true,
+      onConfirm: logOut,
+    });
+  };
+
   return (
     <ThemedView style={styles.container}>
       <SafeAreaView edges={['top']} style={styles.safeArea}>
@@ -56,16 +89,7 @@ export default function SettingsScreen() {
               Settings
             </ThemedText>
             <Pressable
-              onPress={() =>
-                confirm({
-                  title: 'Sign out?',
-                  message:
-                    'Your data stays safely backed up in the cloud. Sign back in anytime on this or any device to get it all back.',
-                  confirmLabel: 'Sign out',
-                  destructive: true,
-                  onConfirm: logOut,
-                })
-              }
+              onPress={confirmSignOut}
               accessibilityRole="button"
               accessibilityLabel="Sign out"
               style={({ pressed }) => [styles.signOut, theme.glass, pressed && styles.pressed]}>
@@ -223,6 +247,13 @@ export default function SettingsScreen() {
               label="Budgets"
               hint="Monthly limits per category"
               onPress={() => router.push('/budgets' as Href)}
+            />
+            <GlassDivider />
+            <MenuRow
+              icon="bar-chart"
+              label="Reports"
+              hint="Daily and weekly totals, and history"
+              onPress={() => router.push('/reports' as Href)}
             />
             <GlassDivider />
             <MenuRow

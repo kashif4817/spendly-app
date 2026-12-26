@@ -11,6 +11,7 @@ import {
 } from 'react-native';
 
 import { CalculatorSheet } from '@/components/calculator-sheet';
+import { DateSheet } from '@/components/date-sheet';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { CURRENCY } from '@/constants/app';
@@ -172,21 +173,38 @@ export function FormRow({
   icon,
   label,
   onPress,
+  onIconPress,
+  iconHint,
   chevron,
   children,
 }: {
   icon: IconName;
   label: string;
   onPress?: () => void;
+  /** Makes the icon a button by itself, for a row with its own controls. */
+  onIconPress?: () => void;
+  /** What that button does, for a screen reader. */
+  iconHint?: string;
   chevron?: boolean;
   children: React.ReactNode;
 }) {
   const theme = useTheme();
   const body = (
     <>
-      <View style={[styles.rowIcon, theme.glassWeak]}>
-        <MaterialIcons name={icon} size={20} color={theme.accent} />
-      </View>
+      {onIconPress ? (
+        <Pressable
+          onPress={onIconPress}
+          hitSlop={10}
+          style={({ pressed }) => [styles.rowIcon, theme.glassWeak, pressed && styles.pressed]}
+          accessibilityRole="button"
+          accessibilityLabel={iconHint ?? label}>
+          <MaterialIcons name={icon} size={20} color={theme.accent} />
+        </Pressable>
+      ) : (
+        <View style={[styles.rowIcon, theme.glassWeak]}>
+          <MaterialIcons name={icon} size={20} color={theme.accent} />
+        </View>
+      )}
       <View style={styles.rowBody}>
         <ThemedText type="small" themeColor="textSecondary" style={styles.rowLabel}>
           {label}
@@ -221,14 +239,63 @@ export function FormInput(props: TextInputProps) {
   );
 }
 
-/** Day-at-a-time date picker for a FormRow; never moves past today. */
-export function DateStepper({
+/**
+ * The date row of every entry form — expense, loan, shared book and split.
+ *
+ * The icon and the date itself open the calendar, for any day however far
+ * back; the arrows beside it are still the quick way to yesterday.
+ */
+export function DateField({
   day,
   onChange,
+  color,
+  editable = true,
+}: {
+  day: string;
+  onChange: (day: string) => void;
+  color: string;
+  /** False shows the date without letting it be changed. */
+  editable?: boolean;
+}) {
+  const [calendarOpen, setCalendarOpen] = useState(false);
+  const openCalendar = () => {
+    // The keyboard and the calendar both want the bottom of the screen.
+    Keyboard.dismiss();
+    setCalendarOpen(true);
+  };
+
+  return (
+    <>
+      <FormRow
+        icon="event"
+        label="Date"
+        onIconPress={editable ? openCalendar : undefined}
+        iconHint="Open the calendar">
+        <View pointerEvents={editable ? 'auto' : 'none'} style={!editable && styles.readOnly}>
+          <DateStepper day={day} onChange={onChange} onOpen={openCalendar} color={color} />
+        </View>
+      </FormRow>
+      <DateSheet
+        visible={calendarOpen && editable}
+        day={day}
+        color={color}
+        onChange={onChange}
+        onClose={() => setCalendarOpen(false)}
+      />
+    </>
+  );
+}
+
+/** Day at a time, with the date between the arrows; never moves past today. */
+function DateStepper({
+  day,
+  onChange,
+  onOpen,
   color,
 }: {
   day: string;
   onChange: (day: string) => void;
+  onOpen: () => void;
   color: string;
 }) {
   const theme = useTheme();
@@ -244,7 +311,17 @@ export function DateStepper({
         <MaterialIcons name="chevron-left" size={24} color={theme.text} />
       </Pressable>
       <View style={styles.dateMiddle}>
-        <ThemedText type="smallBold">{formatRelativeDay(day)}</ThemedText>
+        <Pressable
+          onPress={onOpen}
+          hitSlop={6}
+          style={({ pressed }) => [styles.dateLabel, pressed && styles.pressed]}
+          accessibilityRole="button"
+          accessibilityLabel={`${formatRelativeDay(day)}. Open the calendar`}>
+          <ThemedText type="smallBold" numberOfLines={1}>
+            {formatRelativeDay(day)}
+          </ThemedText>
+          <MaterialIcons name="arrow-drop-down" size={20} color={theme.textSecondary} />
+        </Pressable>
         {!isToday && (
           <Pressable onPress={() => onChange(todayKey())} hitSlop={6}>
             <ThemedText type="small" style={{ color }}>
@@ -422,6 +499,13 @@ const styles = StyleSheet.create({
   dateMiddle: {
     flex: 1,
     alignItems: 'center',
+  },
+  dateLabel: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  readOnly: {
+    opacity: 0.6,
   },
   primary: {
     borderRadius: Radius.medium,

@@ -3,7 +3,7 @@
  * https://docs.expo.dev/guides/color-schemes/
  */
 
-import { MoneyButtonColors, MoneyColors, MoneyTextColors } from '@/constants/app';
+import { MoneyButtonColors, MoneyColors, MoneyTextColors, WaitingColors } from '@/constants/app';
 import { Accents, AccentTints, Colors, Glass, GlassInput, Hero, Mesh } from '@/constants/theme';
 import { useAccentKey } from '@/hooks/use-appearance';
 import { useColorScheme } from '@/hooks/use-color-scheme';
@@ -45,6 +45,8 @@ export function useTheme() {
     moneyText: MoneyTextColors[scheme],
     /** Money direction as a filled button behind a white label. */
     moneyButton: MoneyButtonColors,
+    /** Not finished yet, such as changes still to sync. */
+    waiting: WaitingColors[scheme],
     /** The app-wide mesh, painted by <AuroraBackground>. */
     mesh: Mesh[scheme],
   };

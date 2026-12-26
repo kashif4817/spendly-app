@@ -14,7 +14,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import {
   AmountField,
-  DateStepper,
+  DateField,
   FormCard,
   FormInput,
   FormLink,
@@ -368,9 +368,7 @@ export default function EntryScreen() {
               />
             </FormRow>
 
-            <FormRow icon="event" label="Date">
-              <DateStepper day={day} onChange={setDay} color={accent} />
-            </FormRow>
+            <DateField day={day} onChange={setDay} color={accent} />
 
             <FormRow icon="receipt-long" label="Receipt (optional)">
               {previewUri ? (

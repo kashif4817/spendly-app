@@ -172,9 +172,17 @@ export type SharedBook = {
    * something both people should have agreed to.
    */
   vanish_state: string;
+  /**
+   * What the member who JOINED may do: 'read' or 'write'. Set by the owner,
+   * who can always write. Null on a row from a server that hasn't run
+   * supabase/book-access.sql, which means 'write' — see `canWriteBook`.
+   */
+  member_access: BookAccess | null;
   created_at: string;
   updated_at: string;
 };
+
+export type BookAccess = 'read' | 'write';
 
 /** Pulled apart from `vanish_state`, which is one column doing three jobs. */
 export type VanishSession =
@@ -416,6 +424,8 @@ export type SharedBookSummary = {
   unread: number;
   /** The other member's change requests waiting on your answer. */
   awaitingApproval: number;
+  /** False when the book's owner has made it read only for you. */
+  canWrite: boolean;
 };
 
 /** Sentinel category for the overall (all-spending) monthly budget. */
@@ -482,10 +492,11 @@ export type SyncTable = (typeof SYNC_TABLES)[number];
  * `user_id` column naming a single owner. They sync on their own lane with
  * their own cursor; see sync/engine.ts.
  *
- * Books and memberships are pulled but never pushed: creating a book, joining
- * one and rotating a code all run as server-side functions, so there is
- * nothing else for a client to upload — which also means one less way to trip
- * over RLS. Entries, chat messages and read markers go both ways.
+ * Memberships are pulled but never pushed, and books very nearly so: creating
+ * one, joining one and rotating a code all run as server-side functions, which
+ * means one less way to trip over RLS. The one thing a queued book uploads is
+ * its owner's access setting (see `setBookAccess`), so that it can be changed
+ * offline. Entries, chat messages and read markers go both ways.
  *
  * The activity log and approval requests are pulled only, too: the log is
  * written by a server trigger, requests by server functions.
@@ -521,6 +532,7 @@ export const SHARED_TABLE_COLUMNS: Record<SharedTable, string[]> = {
     'expire_after',
     'pinned_message',
     'vanish_state',
+    'member_access',
     'created_at',
   ],
   shared_book_members: ['book_id', 'user_id', 'joined_at'],
@@ -636,7 +648,7 @@ export function getCurrentUserId(): string | null {
 // live-refresh hook (see db/hooks.ts).
 const db = SQLite.openDatabaseSync('expenses.db', { enableChangeListener: true });
 
-const DATABASE_VERSION = 17;
+const DATABASE_VERSION = 18;
 
 let dbInitError: string | null = null;
 
@@ -802,6 +814,7 @@ function createSharedTables(): void {
       expire_after INTEGER NOT NULL DEFAULT 0,
       pinned_message TEXT,
       vanish_state TEXT NOT NULL DEFAULT '',
+      member_access TEXT,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
@@ -1267,7 +1280,7 @@ export function migrate(): void {
     // Fresh install → create the current schema directly. Preset categories are
     // NOT seeded here; they're seeded into a brand-new account on sign-up.
     createDataTables();
-    version = 17;
+    version = 18;
   } else {
     if (version < 4) {
       // Existing pre-sync database (integer ids) → migrate its data to the
@@ -1361,6 +1374,15 @@ export function migrate(): void {
       // entries once so rows pulled before this update get theirs).
       addEntrySafetyTables();
       version = 17;
+    }
+    if (version === 17) {
+      // What the member who joined a book may do. Null means read and write,
+      // which is what every existing book already allows; sync/shared.ts
+      // re-fetches the books once to pick up any that are already read only.
+      if (!hasColumn('shared_books', 'member_access')) {
+        db.execSync('ALTER TABLE shared_books ADD COLUMN member_access TEXT');
+      }
+      version = 18;
     }
   }
 
@@ -2548,11 +2570,11 @@ export function upsertSharedBook(book: SharedBook): void {
   db.runSync(
     `INSERT OR REPLACE INTO shared_books
        (id, name, owner_id, join_code, code_expires_at, expire_after,
-        pinned_message, vanish_state, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        pinned_message, vanish_state, member_access, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     book.id, book.name ?? '', book.owner_id, book.join_code ?? null,
     book.code_expires_at ?? null, book.expire_after ?? 0,
-    book.pinned_message ?? null, book.vanish_state ?? '',
+    book.pinned_message ?? null, book.vanish_state ?? '', book.member_access ?? null,
     book.created_at, book.updated_at
   );
   notifyDbChanged();
@@ -2564,6 +2586,48 @@ export function getSharedBooks(): SharedBook[] {
 
 export function getSharedBook(id: string): SharedBook | null {
   return db.getFirstSync<SharedBook>('SELECT * FROM shared_books WHERE id = ?', id);
+}
+
+/**
+ * Whether you may add to or change a book. Its owner always may; the member
+ * who joined may unless the owner has made the book read only for them.
+ *
+ * Answered from this phone's copy, so it holds offline. The server enforces
+ * the same rule (supabase/book-access.sql) for a phone whose copy is behind.
+ */
+export function canWriteBook(bookId: string, userId: string): boolean {
+  const book = getSharedBook(bookId);
+  return !book || book.owner_id === userId || book.member_access !== 'read';
+}
+
+/**
+ * Whether changing one of your entries after its first 24 hours takes the
+ * other member's approval. It doesn't in a book you have made read only for
+ * them: they have no say in the record, so your change applies at once and
+ * goes into the activity log. The server decides the same way.
+ */
+export function changesNeedApproval(bookId: string, userId: string): boolean {
+  const book = getSharedBook(bookId);
+  return !(book?.owner_id === userId && book.member_access === 'read');
+}
+
+/**
+ * Set what the other member may do in a book you own.
+ *
+ * Unlike the other book settings this one is queued rather than sent first,
+ * so it works offline. `updated_at` is left alone: the server stamps its own
+ * when the change lands, and that is what the next pull must see as newer.
+ */
+export function setBookAccess(bookId: string, access: BookAccess): void {
+  if (getSharedBook(bookId)?.owner_id !== currentUserId) return;
+  setBookAccessLocally(bookId, access);
+  enqueue('shared_books', bookId, 'upsert', nowIso());
+}
+
+/** Record an access setting without queueing it — for one the server told us. */
+export function setBookAccessLocally(bookId: string, access: BookAccess): void {
+  db.runSync('UPDATE shared_books SET member_access = ? WHERE id = ?', access, bookId);
+  notifyDbChanged();
 }
 
 /** Forget a book locally — used after leaving one. */
@@ -2747,12 +2811,20 @@ export function getBookRequests(bookId: string): SharedEntryRequest[] {
  * SQL: a request nobody answered in time still reads 'pending' until the
  * server next touches it, and `expires_at` is the server's timestamp format,
  * which only compares safely as a parsed date.
+ *
+ * The owner's own requests in a book that is now read only are left out: they
+ * need nobody's approval any more. The server cancels them when it hears of
+ * the change; until then this phone already treats them as gone.
  */
 export function getOpenRequests(): SharedEntryRequest[] {
   const now = Date.now();
   return db
     .getAllSync<SharedEntryRequest>(
-      `SELECT * FROM shared_entry_requests WHERE status = 'pending' ORDER BY created_at ASC`
+      `SELECT r.* FROM shared_entry_requests r
+       LEFT JOIN shared_books b ON b.id = r.book_id
+       WHERE r.status = 'pending'
+         AND NOT (COALESCE(b.member_access, 'write') = 'read' AND b.owner_id = r.requester_id)
+       ORDER BY r.created_at ASC`
     )
     .filter((r) => Date.parse(r.expires_at) > now);
 }
@@ -2918,9 +2990,13 @@ export function getSharedBookSummaries(userId: string): SharedBookSummary[] {
     took: number;
     entries: number;
     lastDay: string | null;
+    ownerId: string;
+    access: BookAccess | null;
   }>(
     `SELECT b.id AS id,
        b.name AS name,
+       b.owner_id AS ownerId,
+       b.member_access AS access,
        COALESCE(SUM(CASE WHEN e.payer_id = ? THEN e.amount ELSE -e.amount END), 0) AS balance,
        COALESCE(SUM(CASE WHEN e.payer_id = ? THEN e.amount END), 0) AS gave,
        COALESCE(SUM(CASE WHEN e.payer_id <> ? THEN e.amount END), 0) AS took,
@@ -2964,6 +3040,7 @@ export function getSharedBookSummaries(userId: string): SharedBookSummary[] {
       pending: !other,
       unread: unread[book.id] ?? 0,
       awaitingApproval: awaiting[book.id] ?? 0,
+      canWrite: book.ownerId === userId || book.access !== 'read',
     };
   });
 }
@@ -3675,6 +3752,18 @@ export function getPendingRowIds(table: AnyTable): string[] {
  */
 export function outboxCount(): number {
   const row = db.getFirstSync<{ n: number }>('SELECT COUNT(*) AS n FROM sync_outbox');
+  return row?.n ?? 0;
+}
+
+/**
+ * How many of the user's own changes are waiting to go up: the figure shown on
+ * the dashboard. Having read a chat is queued as well, but nobody would call
+ * that a change.
+ */
+export function waitingChangeCount(): number {
+  const row = db.getFirstSync<{ n: number }>(
+    "SELECT COUNT(*) AS n FROM sync_outbox WHERE table_name <> 'shared_reads'"
+  );
   return row?.n ?? 0;
 }
 

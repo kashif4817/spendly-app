@@ -15,7 +15,7 @@ import { KeyboardAvoider } from '@/components/keyboard-avoider';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { MaxContentWidth, Radius, Spacing } from '@/constants/theme';
-import { getCurrentUserId } from '@/db';
+import { getCurrentUserId, type BookAccess } from '@/db';
 import { useTheme } from '@/hooks/use-theme';
 import { createSharedBook, joinSharedBook, SharedBookError } from '@/sync/shared';
 
@@ -32,6 +32,7 @@ export default function SharedNewScreen() {
 
   const [mode, setMode] = useState<Mode>('create');
   const [name, setName] = useState('');
+  const [access, setAccess] = useState<BookAccess>('write');
   const [code, setCode] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -47,7 +48,7 @@ export default function SharedNewScreen() {
     try {
       const book =
         mode === 'create'
-          ? await createSharedBook(name.trim() || 'Shared book', uid)
+          ? await createSharedBook(name.trim() || 'Shared book', uid, access)
           : await joinSharedBook(code, uid);
       router.replace(`/shared-book?id=${encodeURIComponent(book.id)}` as Href);
     } catch (e) {
@@ -115,6 +116,24 @@ export default function SharedNewScreen() {
               />
               <ThemedText type="small" themeColor="textSecondary">
                 You’ll get a code to pass to the other person. Only one other person can join.
+              </ThemedText>
+
+              <ThemedText type="smallBold" style={styles.accessLabel}>
+                The other person can
+              </ThemedText>
+              <Segmented
+                options={[
+                  { label: 'Read and write', value: 'write' },
+                  { label: 'Read only', value: 'read' },
+                ]}
+                value={access}
+                onChange={setAccess}
+              />
+              <ThemedText type="small" themeColor="textSecondary">
+                {access === 'read'
+                  ? 'They see every entry and can chat, but only you add and change entries.'
+                  : 'You can both add entries.'}{' '}
+                You can change this later.
               </ThemedText>
             </View>
           ) : (
@@ -213,6 +232,9 @@ const styles = StyleSheet.create({
   },
   field: {
     gap: Spacing.two,
+  },
+  accessLabel: {
+    marginTop: Spacing.three,
   },
   input: {
     borderRadius: Radius.medium,

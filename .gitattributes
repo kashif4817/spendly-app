@@ -1,0 +1,2 @@
+# patch-package compares these byte for byte with the package's own files.
+patches/*.patch text eol=lf

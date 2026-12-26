@@ -6,6 +6,8 @@
  * Google" — a Google ID token is exchanged for a Supabase session. Sync is
  * silent and best-effort: on app foreground, shortly after any edit, and on a
  * timer — so offline entries upload themselves once the connection is back.
+ * What is still waiting when the app is left goes up in the background
+ * (sync/background.ts).
  */
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -32,6 +34,7 @@ import { ensureDefaultReminder } from '@/lib/notifications';
 import { registerPushToken, unregisterPushToken } from '@/lib/push';
 import { avatarUrl as getSignedAvatarUrl, getAvatarPath, upsertProfile } from '@/lib/profile';
 import { supabase } from '@/lib/supabase';
+import { scheduleBackgroundUpload } from '@/sync/background';
 import { getLastSyncFailure, runSharedSync, runSync, type SyncFailure } from '@/sync/engine';
 import { startRealtime, stopRealtime } from '@/sync/realtime';
 import { readCachedUser } from '@/sync/session-cache';
@@ -396,6 +399,7 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
       } else {
         // Don't hold a websocket open behind the user's back.
         stopRealtime();
+        scheduleBackgroundUpload(!!getCurrentUserId() && outboxCount() > 0);
       }
     });
     const timer = setInterval(() => void sync(), SYNC_INTERVAL_MS);

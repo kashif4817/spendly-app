@@ -8,6 +8,9 @@
 /** Currency label shown in front of every amount, e.g. "PKR " "$" or "€ ". */
 export const CURRENCY = 'PKR ';
 
+/** The notes the cash counter counts, largest first. Goes with CURRENCY above. */
+export const CASH_NOTES = [5000, 1000, 500, 100, 50, 20, 10] as const;
+
 /**
  * Accent colors for money direction, as FILLS and bright marks.
  *
@@ -33,6 +36,15 @@ export const MoneyColors = {
 export const MoneyTextColors = {
   light: { in: '#0B6FB8', out: '#C0325E' },
   dark: { in: '#7CC9FF', out: '#FF8FAB' },
+} as const;
+
+/**
+ * Something not finished yet: changes still to sync. Amber, because it is
+ * neither the accent (a control) nor red (an error, or money going out).
+ */
+export const WaitingColors = {
+  light: { text: '#92400E', fill: '#FDECC8', border: '#F3CF8B' },
+  dark: { text: '#FBBF24', fill: 'rgba(251, 191, 36, 0.14)', border: 'rgba(251, 191, 36, 0.32)' },
 } as const;
 
 /**

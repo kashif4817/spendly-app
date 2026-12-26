@@ -35,6 +35,7 @@ import { ThemedView } from '@/components/themed-view';
 import { MaxContentWidth, Spacing } from '@/constants/theme';
 import {
   addSharedEntry,
+  canWriteBook,
   addSharedMessage,
   clearSharedChatLocally,
   deleteSharedMessage,
@@ -206,6 +207,8 @@ export default function SharedChatScreen() {
 
   /** What the book comes to, for the strip above the thread. */
   const balance = useQuery(() => getSharedBalance(bookId, me), [bookId, me]);
+  /** Talking is always allowed; settling and recording entries need this. */
+  const canWrite = useQuery(() => canWriteBook(bookId, me), [bookId, me]);
 
   /** Somewhere to forward a message to. Queried, not read on every render. */
   const otherBooks = useQuery(
@@ -556,7 +559,7 @@ export default function SharedChatScreen() {
    */
   const settleUp = () => {
     const amount = Math.abs(balance);
-    if (amount < 0.005 || !otherId) return;
+    if (!canWrite || amount < 0.005 || !otherId) return;
     const youAreOwed = balance > 0;
 
     confirm({
@@ -943,7 +946,7 @@ export default function SharedChatScreen() {
               title={otherName ?? book.name ?? 'Chat'}
               balance={vanish.mode !== 'on' && !!otherId ? balance : undefined}
               theirName={theirLabel}
-              onSettle={settleUp}
+              onSettle={canWrite ? settleUp : undefined}
             />
           ),
           headerRight: () => (
@@ -1116,7 +1119,7 @@ export default function SharedChatScreen() {
                   // Money worth recording — but not on a message that is already
                   // about an entry, where the figure is the one being discussed
                   // rather than a new one to add.
-                  const money = gone || item.entry_id ? null : findAmountInText(item.body);
+                  const money = !canWrite || gone || item.entry_id ? null : findAmountInText(item.body);
                   // The oldest message you hadn't seen when you walked in.
                   const firstUnread =
                     unreadCount > 0 &&

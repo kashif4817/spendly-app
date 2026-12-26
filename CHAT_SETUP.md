@@ -144,6 +144,41 @@ entry frozen for a week.
 An older app that edits a locked entry is refused, and its edit sits in its
 outbox. The current app turns such a refusal into a request by itself.
 
+### Then run `supabase/book-access.sql`
+
+Lets the person who **created** a book decide what the person who joined may
+do in it: read and write (the default) or read only. Run it after
+`entry-safety.sql`; it is safe to re-run, and has to be run again when it
+changes.
+
+- The owner picks it when creating the book, and can change it from the book's
+  ⋮ menu → **Member access**. The change works offline: it waits on the phone
+  and goes up on the next sync.
+- The member never sees the setting. When the book is read only, every button
+  that would change it is gone, offline too.
+- The server enforces it. Something a member added offline, before their phone
+  heard about the change, is refused when it syncs; the app takes it back and
+  tells them.
+- There are no approval requests in a read-only book. The owner's edits and
+  deletes apply at once, whatever the entry's age, and are kept in the book's
+  Activity. Any request the owner was waiting on is cancelled.
+- If the owner leaves the book, it goes back to read and write, since nobody
+  else could change it.
+- Chat stays open.
+
+Until it has been run, changing the setting shows a sync error in Settings and
+nothing is restricted for the other member.
+
+### Then run `supabase/daily-reminder.sql`
+
+Sends the daily "Track today's spending" reminder from the server, every phone
+at the time picked on it. Before this it was an alarm on the phone, which many
+Android phones drop when the app is closed. It turns on `pg_cron` and checks
+every five minutes; it is safe to re-run.
+
+Each phone hands its reminder over the next time the app is opened. Until the
+file has been run, the phone's own alarm is used.
+
 ### If you skip the push part
 
 Nothing breaks. `push_tokens` just stays empty, the trigger finds nobody to
